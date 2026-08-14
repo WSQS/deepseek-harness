@@ -314,6 +314,21 @@ describe('unary round trip (handler ⇄ client, no network)', () => {
     expect(response.rpcId).toMatch(/[0-9a-f-]{36}/)
   })
 
+  it('mints rpcIds without secure-context randomUUID', async () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues(bytes: Uint8Array) {
+        return bytes.fill(0)
+      },
+    })
+    try {
+      const response = await client().host.describe({})
+      expect(response.rpcId).toBe('00000000-0000-4000-8000-000000000000')
+      expect(response.result.ok).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('carries the tail-page projections block through the wire schema (Zod must not strip it)', async () => {
     const response = await client().sessions.history({ sessionId: 'with-projections' as never })
     expect(response.result.ok).toBe(true)
