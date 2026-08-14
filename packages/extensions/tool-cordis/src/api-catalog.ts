@@ -1603,6 +1603,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when continuation services are unavailable, parent authority is rejected, or the message was not admitted.'],
       },
       {
+        signature: 'mintSupervisorAuthority(): SupervisorAuthority',
+        description: 'Mint one opaque supervisor-authority credential for this runtime\'s continuation manager. The Host holds the exact returned reference and presents it to followupSupervisor; the model and ordinary Agents cannot forge it. Same-process trusted Host code is outside the threat boundary.',
+        parameters: [],
+        returns: 'the minted authority.',
+        throws: ['when continuation services are unavailable.'],
+      },
+      {
+        signature: 'revokeSupervisorAuthority(authority: SupervisorAuthority): void',
+        description: 'Revoke one exact supervisor-authority credential. If continuation services already left, their process-local credential set left with them.',
+        parameters: [{ name: 'authority', description: 'the exact credential to revoke.' }],
+      },
+      {
+        signature: 'async followupSupervisor( authority: SupervisorAuthority, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions, ): Promise<MessageId>',
+        description: 'Deliver one later message to a live continuable child under a minted supervisor authority, without becoming that child\'s direct parent. Only a resident, non-closing Activation is addressable; an absent or cold child is rejected rather than cold-resumed, and settlement still resolves to the child\'s durable parent.',
+        parameters: [{ name: 'authority', description: 'the exact minted authority credential.' }, { name: 'childId', description: 'the durable child session id.' }, { name: 'content', description: 'the user-role content to deliver.' }, { name: 'options', description: 'the message source fields and caller cancellation.' }],
+        returns: 'the accepted message\'s inbox id.',
+        throws: ['when the authority was not minted here, the source is not a supervisor command, the target is not a live continuable child, or the message was not admitted.'],
+      },
+      {
         signature: 'interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void',
         description: 'Interrupt one live continuable child\'s current turn under a human parent address or an exact live ancestor Agent. Fire-and-return: the cancel signal is issued before this returns, but the target may keep running until it observes the signal. Unclaimed pending inbox work, the Activation, and published descendants are preserved; claimed work is not requeued. Once the interrupted driver is idle, a waking send resumes the parked FIFO queue. An absent target — including a one-shot or unknown id — is an accepted no-op, as is a manager-less composition, which cannot own a live Activation.',
         parameters: [{ name: 'targetSessionId', description: 'the durable child session id to interrupt.' }, { name: 'authority', description: 'the human parent address or exact live ancestor Agent.' }],
@@ -4147,7 +4166,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends Service {\n    constructor(ctx: Context);\n    async startContinuable(spec: ContinuableStartSpec): Promise<ContinuableStart>;\n    async followup(parent: Agent, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async reportFrom(child: Agent, content: ContentBlock[], options: SubagentReportOptions): Promise<MessageId>;\n    registerContinuableSetup(contribution: ContinuableSetupContribution): () => void;\n    async drainContinuableDescendants(parents: readonly Agent[]): Promise<void>;\n    listChildren(parentSessionId: SessionId, signal?: AbortSignal): Promise<SubagentListEntry[]>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    registerProvider(provider: SubagentProvider): () => void;\n    getProvider(name: string): SubagentProvider | undefined;\n    list(): string[];\n    async start(name: string, request: SubagentStartRequest): Promise<SubagentRun>;\n}',
+    declaration: 'export class SubagentRuntime extends Service {\n    constructor(ctx: Context);\n    async startContinuable(spec: ContinuableStartSpec): Promise<ContinuableStart>;\n    async followup(parent: Agent, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions): Promise<MessageId>;\n    mintSupervisorAuthority(): SupervisorAuthority;\n    revokeSupervisorAuthority(authority: SupervisorAuthority): void;\n    async followupSupervisor(authority: SupervisorAuthority, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async reportFrom(child: Agent, content: ContentBlock[], options: SubagentReportOptions): Promise<MessageId>;\n    registerContinuableSetup(contribution: ContinuableSetupContribution): () => void;\n    async drainContinuableDescendants(parents: readonly Agent[]): Promise<void>;\n    listChildren(parentSessionId: SessionId, signal?: AbortSignal): Promise<SubagentListEntry[]>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    registerProvider(provider: SubagentProvider): () => void;\n    getProvider(name: string): SubagentProvider | undefined;\n    list(): string[];\n    async start(name: string, request: SubagentStartRequest): Promise<SubagentRun>;\n}',
   },
   {
     name: 'SubagentStartRequest',
@@ -4216,6 +4235,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubprocessTerminalSpawnSpec',
     declaration: 'export interface SubprocessTerminalSpawnSpec {\n    argv: readonly string[];\n    cwd: string;\n    env?: Record<string, string> | undefined;\n    rows: number;\n    cols: number;\n    graceMs: number;\n    signal?: AbortSignal | undefined;\n}',
+  },
+  {
+    name: 'SupervisorAuthority',
+    declaration: 'export interface SupervisorAuthority {\n    readonly [SUPERVISOR_AUTHORITY_BRAND]: true;\n}',
   },
   {
     name: 'SurfaceEvent',

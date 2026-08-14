@@ -26,9 +26,10 @@ describe('supervisor configuration', () => {
     expect(config.minDeliveryIntervalMs).toBe(DEFAULT_MIN_DELIVERY_INTERVAL_MS)
   })
 
-  it('names the shipped preset and requires the preset roster', () => {
+  it('names the shipped preset and requires the preset roster plus subagent admission', () => {
     expect(SUPERVISOR_PRESET_ID).toBe('system-supervisor')
     expect(inject).toContain('agentPresets')
+    expect(inject).toContain('subagents')
   })
 })
 

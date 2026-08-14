@@ -2,13 +2,45 @@
 
 English | [中文](README.zh.md)
 
-The Host-owned system supervisor is a two-plane construct: a control-plane runtime (`apply`, mounted on the Host) plus one dedicated AI Supervisor Session. The runtime maintains the supervisor's durable identity, creates or resumes its session, and relays a read-only, bounded stream of every other live session's committed activity into its inbox. It also installs one Host-scoped, read-only directory tool (`supervisor_list_sessions`) into the dedicated session, so the supervisor can enumerate every live and persisted session — top-level and subagent — across all workspaces of the current Host. Observation is global across the current Host — an unrelated root session in another workspace is observed exactly like a subagent — and both surfaces are strictly read-only: they never mutate the observed subject, and the supervisor's own output can never re-enter the relay.
+The Host-owned System Supervisor is a two-plane construct: one Host control-plane runtime plus one dedicated AI Supervisor Session. When enabled, the runtime maintains the session's durable identity, creates or resumes it, relays a bounded stream of other sessions' committed activity into its inbox, and injects Host-only discovery and command tools. The preset supplies model behavior but never grants authority; copying or selecting `system-supervisor` cannot create another System Supervisor.
 
-The supervisor identity is Host-owned and durable, not asserted by a log marker or a preset: on first use the runtime mints a UUID, persists it as the `system-supervisor` settings section's `sessionId`, and creates the session under that exact id; on a later start it restores that same session. An ordinary session therefore cannot claim the role, and a fork (which gets a fresh id) does not inherit it. Creation and resume never start a turn — only a real observation batch wakes the supervisor.
+Observation and discovery cover every workspace of the current Host. `supervisor_list_sessions` returns a bounded, newest-first directory of live and persisted top-level, forked, and subagent sessions. The directory is read-only: it never resumes, wakes, writes, or reads a subject log beyond the title projection already owned by session-query.
 
-The feature is **off by default** (`enabled: false`): with it disabled the plugin injects nothing and the default mode behaves exactly as before, so disabling or removing it leaves no residue. It does not widen the sandbox, approval, or file-permission policy; a Supervisor turn obeys the same permission boundary as any other session.
+The directory intentionally sends each listed session's absolute `cwd` and log-derived `title` to the Supervisor Session's configured model provider; it grants no file or log access beyond those fields. Interpret `parentSession` together with `origin`: when `origin === 'subagent'`, it is the durable direct subagent parent; otherwise it may describe fork lineage rather than a worker-tree edge.
 
-Observation selection covers other sessions' `user/message` (human, coordinator, subagent-report, and subagent-settled sources), the final `assistant/message`, and `goal/change` status mutations. Streaming chunks, tool events, synthetic plugin context, the supervisor's own session, and Team Manager `manager-observation` mirrors are excluded. Records accumulate into a bounded batch (`maxBatchSize` records or `maxBatchMs` milliseconds, whichever is first), then a relay de-duplicates by per-session sequence, bounds the backlog (`maxPendingRecords`), and delivers at most `maxBatchSize` records per message at a minimum cadence (`minDeliveryIntervalMs`). Overflow drops the oldest records and folds the count into the next delivery so the supervisor can see that observations were lost. Each message's source is the dedicated `supervisor-observation` kind, which sits outside the selection set and therefore cannot be fed back.
+`supervisor_send_message` sends one next-turn command to another live session. A live ordinary Agent whose waking sends remain open accepts through its inbox; a session-backed subagent routes through supervisor continuation admission and must be a live continuable subagent. Cold sessions, one-shot subagents, closing targets, and the Supervisor Session itself are rejected and never resumed. Acceptance durably inserts an identified inbox message with source `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`, where `commandId` is the Supervisor tool-call id; when the target claims it, the same message becomes its `user/message`. The tool returns after insertion, not after the target answers. Later target cancellation can discard unclaimed work, so execution is confirmed by the target output that returns through the observation stream.
+
+The target retains its existing sandbox, approval, filesystem, lifecycle, and settlement policy. A Supervisor command cannot widen authority, take parent ownership, redirect settlement, or bypass an `approval=never` decision. The command itself is excluded from observation to prevent echo, while the target's later assistant output remains observable.
+
+The supervisor identity is Host-owned and durable, not asserted by a log marker or preset. On first use the runtime mints a UUID, persists it in the `system-supervisor` settings section, and creates the session under that exact id; later starts restore the same session. Creation and resume never start a turn — only a user message or a real observation batch wakes the Supervisor.
+
+The feature is **off by default** (`enabled: false`). With it disabled the plugin mounts no runtime, creates no session, and injects no tools, so ordinary session behavior remains unchanged.
+
+## Enable
+
+Override the shipped Web row in a profile or home patch layer, then restart the Host:
+
+```yml
+- id: system-supervisor
+  config:
+    enabled: true
+```
+
+The Supervisor uses the deployment's default model route. If no default route is configured, set both `provider` and `model` in the same row. After restart, the dedicated `system-supervisor` session appears in the ordinary session list and can be opened like any other session.
+
+## Configuration
+
+| Field | Default | Meaning |
+|---|---:|---|
+| `enabled` | `false` | Mount the runtime and dedicated session. |
+| `provider`, `model` | deployment default | Explicit Supervisor model route; both are required for an override. |
+| `maxBatchSize` | `64` | Maximum observation records per delivered message. |
+| `maxBatchMs` | `500` | Maximum wait after the first record before batching. |
+| `maxObservationChars` | `2000` | Character bound for each observed excerpt. |
+| `maxPendingRecords` | `512` | Relay backlog bound before oldest-record dropping. |
+| `minDeliveryIntervalMs` | `1000` | Minimum interval between observation deliveries. |
+
+Observation selection covers other sessions' human, coordinator, subagent-report, and subagent-settled `user/message` events, final `assistant/message` events, and `goal/change` status mutations. Streaming chunks, tool events, synthetic plugin context, Supervisor commands, the Supervisor Session itself, and Team Manager observation mirrors are excluded. The relay de-duplicates by per-session sequence, drops the oldest records on overflow, and reports the dropped count in the next delivery.
 
 ## Model Experience
 
@@ -16,33 +48,48 @@ Observation selection covers other sessions' `user/message` (human, coordinator,
 
 #### What the model sees
 
-One user-role message per flush, sourced `{ kind: 'supervisor-observation', form: 'recall' }`, with a one-line header plus one labeled, truncated excerpt per observed record — other sessions' user, coordinator, subagent-report, subagent-settled, final assistant, and goal-status activity. The runtime injects no prompt section; the dedicated session's prompt comes from the shipped `system-supervisor` preset.
+One user-role message per delivery, sourced `{ kind: 'supervisor-observation', form: 'recall' }`, with a header and one labeled, bounded excerpt per observed record. The batch is a committed-activity signal, not a complete history replay; overflow disclosure tells the model when records were lost.
 
 #### Token effect
 
-A fixed header plus one excerpt line per record, each bounded by `maxObservationChars`. The runtime assembles no provider request on its own.
+A fixed header plus one excerpt line per record, each bounded by `maxObservationChars` and the delivery by `maxBatchSize`.
 
 #### KV Cache effect
 
-Append-only: each batch lands as a user message in the supervisor's own durable log and does not bypass the session log, the request-header cache, or the compaction path.
+Append-only: every batch lands in the Supervisor Session's durable log and follows the ordinary request-header, compaction, and cache paths.
 
 ### Directory tool schema
 
 #### What the model sees
 
-The generated [`supervisor_list_sessions` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-system-supervisor): an empty parameter object returning a bounded, deterministically ordered page of every live and persisted session across all workspaces — id, optional title, cwd, parent, origin, and preset, creation time, live/persisted flags, agent status, and archived state, plus `total` and `truncated`. It is injected only into the dedicated supervisor session, never by a preset.
+The generated [`supervisor_list_sessions` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-system-supervisor): an empty parameter object returning `total`, `truncated`, and bounded session rows containing id, optional title, cwd, `parentSession`, origin, `agentPreset`, creation time, live/persisted flags, Agent status, and archived state.
 
 #### Token effect
 
-Fixed schema cost per call; the result grows with the bounded page (default 200 rows).
+Fixed schema cost per request; result size grows with the bounded page (default 200 rows).
 
 #### KV Cache effect
 
 Prefix-stable; the schema does not change at runtime.
 
+### Command tool schema
+
+#### What the model sees
+
+The generated [`supervisor_send_message(target_session_id, message)` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-system-supervisor). A successful result contains `commandId`, `messageId`, and `targetSessionId` and confirms durable insertion into the target's next-turn inbox; later cancellation can still discard it before claim. A failure states that nothing was delivered.
+
+#### Token effect
+
+Fixed schema cost plus the command message and a short acceptance or failure result. The target answer arrives later as a separate observation.
+
+#### KV Cache effect
+
+The command call and result append to the Supervisor Session; the accepted command appends to the target Session. Both use the ordinary durable history and compaction paths.
+
 ## Known Limitations and Deferred Work
 
-- **No cross-session command surface** — this landing owns discovery (the read-only directory tool) and read-only observation only; arbitrary session commands, an `apiproxy` RPC surface, and the Web GUI supervision panel are deferred to later landings.
-- **Enable is a deployment step** — the shipped Web row mounts `enabled: false`; opting this user deployment in and its Host restart belong to a later integration landing.
-- **Model route** — the supervisor resolves its model from explicit `provider`/`model` config, then the deployment's default model; absent both, the supervisor exists but cannot answer until a route is configured.
-- **Live-append only** — the relay observes events appended after it arms; a session's pre-existing history is not replayed into the supervisor.
+- **Live command targets only** — cold sessions are discoverable but not resumed by Supervisor commands; one-shot subagents are never converted into continuable work.
+- **No assignment ledger** — command ids provide durable correlation, but overlapping commands and cross-restart disposition aggregation remain the Supervisor Session's own goal/todo/log responsibility.
+- **No dedicated RPC or GUI panel** — the usable surface is the dedicated session in the existing Web session list; `apiproxy` control operations and a supervision dashboard remain later work.
+- **Live-append observation only** — the relay observes events appended after it arms; it does not replay a subject's earlier history.
+- **One Host process** — identity, live Agent admission, and observation high-water marks do not coordinate multiple Host processes sharing storage.

@@ -11,7 +11,7 @@ export const name = 'system-supervisor-invariant'
 export const inject = ['invariants']
 
 /**
- * No runtime invariant yet: the runtime already enforces the load-bearing
+ * No runtime invariant: the runtime already enforces the load-bearing
  * safety properties in code — the Host-owned identity is never log/preset
  * asserted, observation is read-only and self-excluded, and the delivered
  * source kind is outside the selection set so it cannot re-enter the relay.

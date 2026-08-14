@@ -21,7 +21,7 @@ export interface SupervisorDirectoryEntry {
   readonly title?: string
   /** Absolute working directory the session was created in, when recorded. */
   readonly cwd?: string
-  /** Durable direct parent (fork lineage / subagent parent), when recorded. */
+  /** Recorded parent: a direct subagent parent for `origin: 'subagent'`, otherwise possible fork lineage. */
   readonly parentSession?: SessionId
   /** Coarse subagent origin, when recorded. */
   readonly origin?: 'subagent'
@@ -89,8 +89,24 @@ export function buildDirectory(
   titles: ReadonlyMap<SessionId, string>,
   limit: number,
 ): SupervisorDirectoryResult {
+  return buildSortedDirectory(
+    [...records].sort(compareRecords),
+    agents,
+    archivedSessionIds,
+    titles,
+    limit,
+  )
+}
+
+/** Fold one already sorted corpus without repeating its ordering work. */
+function buildSortedDirectory(
+  sorted: readonly SessionRecord[],
+  agents: DirectoryDeps['agents'],
+  archivedSessionIds: readonly SessionId[],
+  titles: ReadonlyMap<SessionId, string>,
+  limit: number,
+): SupervisorDirectoryResult {
   const archived = new Set(archivedSessionIds)
-  const sorted = [...records].sort(compareRecords)
   const total = sorted.length
   const sessions = sorted.slice(0, limit).map((record): SupervisorDirectoryEntry => {
     const header = record.header
@@ -144,8 +160,9 @@ export async function listSupervisorDirectory(
 ): Promise<SupervisorDirectoryResult> {
   const records = await deps.sessionQuery.listSessions(signal)
   signal?.throwIfAborted()
-  const ids = records.slice(0, limit).map(record => record.header.id)
+  const sorted = [...records].sort(compareRecords)
+  const ids = sorted.slice(0, limit).map(record => record.header.id)
   const titles = await foldTitles(deps.sessionQuery, ids, signal)
   signal?.throwIfAborted()
-  return buildDirectory(records, deps.agents, deps.archivedSessionIds, titles, limit)
+  return buildSortedDirectory(sorted, deps.agents, deps.archivedSessionIds, titles, limit)
 }

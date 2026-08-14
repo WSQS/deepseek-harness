@@ -123,10 +123,10 @@ describe('buildDirectory', () => {
 })
 
 describe('listSupervisorDirectory', () => {
-  it('reads the corpus, folds titles for the bounded page, and passes the archive set', async () => {
+  it('sorts an unordered corpus before folding titles for the bounded page', async () => {
     const listSessions = vi.fn(async (): Promise<SessionRecord[]> => [
-      record('a', 2, true, true),
       record('b', 1, false, true),
+      record('a', 2, true, true),
     ])
     const readTitleSnapshots = vi.fn(async (ids: readonly SessionId[]): Promise<SessionTitleObservationResult[]> => {
       return [...ids].map(id => titleResult(String(id), String(id) === 'a' ? 'Alpha' : undefined))

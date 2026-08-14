@@ -41,7 +41,7 @@
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`、`owning Agent session` | `tool/call`、`todo/write`、`tool/result` | - | todo_write 是会话所有的状态；UI 将最新的 todo/write 事件渲染为检查清单。`allowParallelInProgress` 是没有默认值的必填项，因此本目录明确选择 `true`，对应描述允许同时存在多个 `in_progress` 项。选择 `false` 的部署会获得同一工具，但描述会要求只能有 1 个活动任务。 |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`、`ctx.workflowEngine`、`ctx.systemPrompt`、`a calling Agent (exec.agent parents the script children)` | `tool/call`、`tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`、`web_search` | `ctx.tools`、`ctx.web`、`ctx.systemPrompt` | `tool/call`、`tool/result` | - | web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可见 schema 在更换后端时保持稳定。 |
-| `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions` | `ctx.tools`、`ctx.sessionQuery (execution time)`、`ctx.agents (execution time)`、`ctx.workspaceRegistry (execution time)` | `tool/call`、`tool/result` | - | 仅由宿主运行时注入其唯一专用监督者会话；不属于任何 agent preset，因此复制 `system-supervisor` preset 永远得不到它，且在该会话之外执行会 fail closed。它严格只读：列出全部工作区的每个存活与已持久化会话，而不恢复、唤醒或写入其中任何一个。 |
+| `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions`、`supervisor_send_message` | `ctx.tools`、`ctx.sessionQuery (directory execution time)`、`ctx.workspaceRegistry (directory execution time)`、`ctx.agents (execution time)`、`ctx.subagents (command admission)` | `tool/call`、`tool/result`、`target agent/inbox/spliced on command acceptance`、`target user/message when the command is claimed` | - | 仅由 Host 运行时注入其唯一专用 Supervisor Session；两个工具都不属于 agent preset，因此复制 `system-supervisor` preset 永远得不到它们，且在该会话之外执行会 fail closed。目录严格只读。命令工具只准入唤醒准入开放的存活普通 Agent 与存活的 continuable subagent，从不恢复冷目标，并保留目标的 sandbox、approval、文件系统、生命周期与 settlement 策略。 |
 
 <a id="deepseek-aidsh-tool-ask-user"></a>
 
@@ -1884,7 +1884,7 @@ web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可�
 
 ### `supervisor_list_sessions`
 
-列出当前宿主全部工作区的每个会话——存活与已持久化、顶层与子代理——作为一个有界、确定性排序的目录。用它来发现你可以观察与协调的会话与代理。它严格只读：绝不恢复、唤醒或写入任何目标会话，且除标题外不读取任何会话。每行携带 id、可选标题、cwd、parent、origin 与 preset、创建时间、live/persisted 标志、代理状态（running、idle 或 absent）以及归档状态；结果还报告 total 以及该有界页是否被截断。
+列出当前 Host 全部工作区的每个会话——存活与已持久化、顶层与 subagent——作为一个有界、确定性排序的目录。用它来发现你可以观察与协调的会话与 Agent。它严格只读：绝不恢复、唤醒或写入任何目标会话，且除 title 外不读取任何会话。每行携带 id、可选 title、cwd、parentSession、origin 与 agentPreset、创建时间、live/persisted 标志、Agent 状态（running、idle 或 absent）以及归档状态。只有当 origin 是 subagent 时，parentSession 才是 subagent 的直接父；否则它可能表示 fork 血缘。结果还报告 total 以及该有界页是否被截断。
 
 ```json
 {
@@ -1895,4 +1895,30 @@ web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可�
 
 来源：[`packages/host/system-supervisor/src/directory-tool.ts`](../packages/host/system-supervisor/src/directory-tool.ts)
 
-仅由宿主运行时注入其唯一专用监督者会话；不属于任何 agent preset，因此复制 `system-supervisor` preset 永远得不到它，且在该会话之外执行会 fail closed。它严格只读：列出全部工作区的每个存活与已持久化会话，而不恢复、唤醒或写入其中任何一个。
+### `supervisor_send_message`
+
+把一条由 Host 授权的命令作为下一次 FIFO turn 发送给另一个存活会话。支持的目标是唤醒准入仍开放的存活普通 Agent（包括顶层与 fork 会话），以及存活的 continuable subagent。目标正在工作时，命令等待其当前 turn 完成，因此不会操纵已经开始的工作。冷会话、one-shot subagent、正在关闭的目标与 Supervisor Session 自身都会被拒绝且绝不恢复。准入表示持久 inbox 插入，而不是执行；目标之后的取消可能丢弃尚未领取的工作。它返回 command 与目标 message id；目标回答之后通过 supervisor observation 流到达。失败表示消息没有被投递。目标保留既有 sandbox、approval、文件系统、生命周期与 settlement 策略。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "target_session_id": {
+      "type": "string",
+      "description": "Session id of the live Agent that should receive the next-turn command."
+    },
+    "message": {
+      "type": "string",
+      "description": "Command content to deliver to the target session."
+    }
+  },
+  "required": [
+    "target_session_id",
+    "message"
+  ]
+}
+```
+
+来源：[`packages/host/system-supervisor/src/command-tool.ts`](../packages/host/system-supervisor/src/command-tool.ts)
+
+仅由 Host 运行时注入其唯一专用 Supervisor Session；两个工具都不属于 agent preset，因此复制 `system-supervisor` preset 永远得不到它们，且在该会话之外执行会 fail closed。目录严格只读。命令工具只准入唤醒准入开放的存活普通 Agent 与存活的 continuable subagent，从不恢复冷目标，并保留目标的 sandbox、approval、文件系统、生命周期与 settlement 策略。

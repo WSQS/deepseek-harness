@@ -6,7 +6,7 @@ English | [中文](2026-08-14-system-supervisor-assignment-ledger.zh.md)
 
 ## Problem
 
-The [System Supervisor control plane](../../proposed/architecture/2026-08-14-system-supervisor-control-plane.md) needs to remember which session or agent it commanded, under which objective, and whether that work landed, without inventing a second scheduler. The durable Session logs already own messages, goals, todos, subagent descriptors, reports, and jobs; a new command-and-status store would duplicate them. What is missing is a small correlation layer that ties a supervisor-issued [Command](../../../../docs/glossary.md#command) or a delegated work unit to its target and records the disposition over time, so the Supervisor can aggregate progress across many sessions after a restart without deriving everything from raw logs.
+The [System Supervisor control plane](../../implemented/architecture/2026-08-14-system-supervisor-control-plane.md) needs to remember which session or agent it commanded, under which objective, and whether that work landed, without inventing a second scheduler. The durable Session logs already own messages, goals, todos, subagent descriptors, reports, and jobs; a new command-and-status store would duplicate them. What is missing is a small correlation layer that ties a supervisor-issued [Command](../../../../docs/glossary.md#command) or a delegated work unit to its target and records the disposition over time, so the Supervisor can aggregate progress across many sessions after a restart without deriving everything from raw logs.
 
 ## Proposal
 

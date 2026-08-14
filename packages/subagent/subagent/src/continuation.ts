@@ -31,7 +31,7 @@ import type {
   CreateAgentOptions,
 } from '@deepseek-ai/dsh-agent'
 import { boundContextSummary, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { CallId, ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
@@ -93,7 +93,7 @@ export interface SubagentSettledMessageSource {
  * Durable attribution for a Host supervisor's follow-up command to one live
  * continuable child. Distinct from {@link CoordinatorMessageSource}: the
  * supervisor is not the child's parent, so the source names the supervisor
- * session and the Host-minted command id for audit correlation.
+ * session and the command tool-call id for audit correlation.
  */
 export interface SupervisorCommandMessageSource {
   readonly kind: 'supervisor'
@@ -102,10 +102,10 @@ export interface SupervisorCommandMessageSource {
   /** Session id of the system supervisor session issuing the command. */
   readonly senderSessionId: SessionId
   /**
-   * Host-minted audit id for this command. Correlation only: the child inbox
-   * does not deduplicate by it, so it does not make delivery idempotent.
+   * Supervisor tool-call id for this command. Correlation only: the child
+   * inbox does not deduplicate by it, so it does not make delivery idempotent.
    */
-  readonly commandId: string
+  readonly commandId: CallId
 }
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -556,6 +556,14 @@ export class SubagentContinuationManager {
   }
 
   /**
+   * Revoke one exact supervisor-authority reference; repeated revocation is a no-op.
+   * @param authority - the exact manager-minted reference to revoke.
+   */
+  revokeSupervisorAuthority(authority: SupervisorAuthority): void {
+    this.supervisorAuthorities.delete(authority)
+  }
+
+  /**
    * Deliver one later message to a known live continuable child under a minted
    * supervisor authority. Unlike {@link followup}, the caller is not the
    * child's direct parent: lineage authorization and ownership acquisition are
@@ -580,12 +588,6 @@ export class SubagentContinuationManager {
     content: ContentBlock[],
     options: SubagentFollowupOptions,
   ): Promise<MessageId> {
-    if (!this.supervisorAuthorities.has(authority)) {
-      throw new SubagentError(
-        `supervisor follow-up to "${childId}" requires a minted supervisor authority`,
-        'UNAUTHORIZED',
-      )
-    }
     if (options.source.kind !== 'supervisor') {
       throw new SubagentError(
         `supervisor follow-up to "${childId}" requires a supervisor command source`,
@@ -595,8 +597,14 @@ export class SubagentContinuationManager {
     // oxlint-disable-next-line typescript/require-await -- admission is synchronous inside the child lock, so there is nothing to await
     return this.locks.run(childId, async () => {
       options.signal.throwIfAborted()
-      // Re-check the admission cutoff inside the child lock, after the abort
-      // check, so a drain that starts while this critical section is queued
+      if (!this.supervisorAuthorities.has(authority)) {
+        throw new SubagentError(
+          `supervisor follow-up to "${childId}" requires a minted supervisor authority`,
+          'UNAUTHORIZED',
+        )
+      }
+      // Re-check the admission cutoff inside the child lock, after abort and
+      // authority checks, so a drain that starts while this critical section is queued
       // still rejects before admission — mirroring `submitAdmitted`.
       if (this.draining) {
         throw new SubagentError(

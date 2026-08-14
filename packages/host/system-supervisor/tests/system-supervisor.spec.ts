@@ -13,7 +13,9 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import FileSettingsProvider from '@deepseek-ai/dsh-settings-file'
+import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { SUPERVISOR_SEND_MESSAGE_TOOL } from '../src/command-tool.ts'
 import { SUPERVISOR_LIST_SESSIONS_TOOL } from '../src/directory-tool.ts'
 import { contentText } from '../src/observation.ts'
 import * as SystemSupervisor from '../src/index.ts'
@@ -62,6 +64,7 @@ async function setup(
   await ctx.plugin(FileSettingsProvider, { path: settingsPath, watch: false })
   await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot })
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(SubagentRuntime)
   const adapter = new MockAdapter([textResponse('ack'), textResponse('ack'), textResponse('ack'), textResponse('ack')])
   ctx.llm.registerAdapter(['mock'], adapter)
   // The preset roster is mocked: this package owns the runtime, while the
@@ -122,12 +125,15 @@ describe('system supervisor', () => {
     expect(bench.adapter.requests).toHaveLength(0)
   })
 
-  it('injects the read-only directory tool into the dedicated supervisor session only', async () => {
+  it('injects the Host directory and command tools into the dedicated supervisor session only', async () => {
     const bench = await setup({})
     const agent = await supervisor(bench)
     expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL, agent)).toBeDefined()
+    expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL, agent)).toBeDefined()
     expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL)).toBeUndefined()
-    expect(bench.ctx.tools.schemas().some(schema => schema.name === SUPERVISOR_LIST_SESSIONS_TOOL)).toBe(false)
+    expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL)).toBeUndefined()
+    expect(bench.ctx.tools.schemas().some(schema =>
+      schema.name === SUPERVISOR_LIST_SESSIONS_TOOL || schema.name === SUPERVISOR_SEND_MESSAGE_TOOL)).toBe(false)
   })
 
   it('observes an unrelated root session in another workspace and wakes the supervisor', async () => {

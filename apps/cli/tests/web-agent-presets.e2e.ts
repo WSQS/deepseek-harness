@@ -294,15 +294,16 @@ describe('the shipped Web composition', () => {
       setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'system-supervisor').then(() => undefined),
     })
     try {
-      // The preset adds behavior, not tools: its catalog is exactly the
-      // standard one, and no global host command tool appears ahead of the
-      // Host landing.
+      // The preset adds behavior, not authority: its catalog is exactly the
+      // standard one, while Host-only supervisor tools remain absent.
       expect(toolNames(ctx, handle.agent)).toEqual(toolNames(ctx, standard.agent))
 
       // The behavior section registers exactly once, ordered after the persona.
       const assembly = await ctx.systemPrompt.assemble({ scope: handle.agent })
       const supervisorSections = assembly.sections.filter(section => section.name === 'mode:supervisor')
       expect(supervisorSections).toHaveLength(1)
+      expect(supervisorSections[0]?.text ?? '').toContain('supervisor_send_message')
+      expect(supervisorSections[0]?.text ?? '').toContain('bounded committed-activity signals')
       expect(supervisorSections[0]?.text ?? '').toContain('When the Host has NOT designated this session')
       const sectionNames = assembly.sections.map(section => section.name)
       expect(sectionNames.indexOf('mode:supervisor')).toBeGreaterThan(sectionNames.indexOf('deployment:persona'))

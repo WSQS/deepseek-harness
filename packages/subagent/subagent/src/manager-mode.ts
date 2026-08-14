@@ -67,6 +67,8 @@ function markerFrom(event: SessionEvent): ManagerModeMarker | undefined {
  *
  * Matching the marker's id to the Session id prevents a subagent fork seed from
  * inheriting its parent's manager identity.
+ * @param session - durable Session whose latest marker is inspected.
+ * @returns whether the Session is its own marked manager root.
  */
 export function isManagerSession(session: Session): boolean {
   for (let index = session.events.length - 1; index >= 0; index--) {
@@ -77,7 +79,10 @@ export function isManagerSession(session: Session): boolean {
   return false
 }
 
-/** Mark one root Session idempotently. */
+/**
+ * Mark one root Session idempotently.
+ * @param session - root Session to mark as a manager.
+ */
 export function markManagerSession(session: Session): void {
   if (isManagerSession(session)) return
   session.append('subagent/manager-mode', {
@@ -177,6 +182,7 @@ function deliverObservation(manager: Agent, message: UserMessage): void {
  * messages sent by the manager itself are likewise skipped, and this plugin's
  * own `manager-observation` source is outside the selected set, preventing
  * feedback loops.
+ * @param ctx - Host context supplying global Session events and live Agents.
  */
 export function installManagerModeRelay(ctx: Context): void {
   ctx.on('session/event', (session, event) => {

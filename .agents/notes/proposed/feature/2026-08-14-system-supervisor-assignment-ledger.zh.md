@@ -6,7 +6,7 @@ Status: proposed
 
 ## 问题
 
-[System Supervisor 控制平面](../../proposed/architecture/2026-08-14-system-supervisor-control-plane.md)需要记住自己命令了哪个会话或 agent、归属于哪个目标，以及这项工作是否落地，同时又不能再造一个第二调度器。持久化的 Session 日志已经拥有消息、目标、todo、subagent 描述符、报告与 job；一个新的命令与状态存储会重复它们。缺失的是一层很小的关联关系，它把监督者发出的[命令](../../../../docs/glossary.md#command)或一个被委派的工作单元绑定到目标，并随进展记录其处置状态，这样 Supervisor 就能在重启后跨多个会话汇总进度，而不必从原始日志推导一切。
+[System Supervisor 控制平面](../../implemented/architecture/2026-08-14-system-supervisor-control-plane.md)需要记住自己命令了哪个会话或 agent、归属于哪个目标，以及这项工作是否落地，同时又不能再造一个第二调度器。持久化的 Session 日志已经拥有消息、目标、todo、subagent 描述符、报告与 job；一个新的命令与状态存储会重复它们。缺失的是一层很小的关联关系，它把监督者发出的[命令](../../../../docs/glossary.md#command)或一个被委派的工作单元绑定到目标，并随进展记录其处置状态，这样 Supervisor 就能在重启后跨多个会话汇总进度，而不必从原始日志推导一切。
 
 ## 提案
 

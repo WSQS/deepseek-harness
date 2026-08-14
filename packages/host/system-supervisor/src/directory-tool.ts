@@ -27,9 +27,13 @@ export interface DirectoryRenderEntry {
   readonly id: string
   readonly title?: string
   readonly cwd?: string
-  readonly origin?: string
+  readonly parentSession?: string
+  readonly origin?: 'subagent'
+  readonly agentPreset?: string
+  readonly createdAt: number
   readonly live: boolean
-  readonly agentStatus: string
+  readonly persisted: boolean
+  readonly agentStatus: 'running' | 'idle' | 'absent'
   readonly archived: boolean
 }
 
@@ -40,17 +44,31 @@ export interface DirectoryRenderResult {
   readonly sessions: readonly DirectoryRenderEntry[]
 }
 
-/** Format one directory page for the model-facing text view. */
+/**
+ * Format one directory page for the model-facing text view.
+ * @param result - bounded directory page and corpus metadata.
+ * @returns one readable directory block for the Supervisor model.
+ */
 export function renderDirectory(result: DirectoryRenderResult): string {
   const head = `[System supervisor directory: ${result.sessions.length} of ${result.total} sessions${result.truncated ? ', truncated' : ''}]`
   if (result.sessions.length === 0) return `${head}\n(no sessions)`
   const rows = result.sessions.map((entry) => {
-    const provenance = entry.live ? 'live' : 'cold'
-    const parts = [entry.id, `[${entry.agentStatus}]`, `(${provenance})`]
+    const parts = [
+      entry.id,
+      `agentStatus=${entry.agentStatus}`,
+      `live=${String(entry.live)}`,
+      `persisted=${String(entry.persisted)}`,
+      `archived=${String(entry.archived)}`,
+      `createdAt=${String(entry.createdAt)}`,
+    ]
+    if (entry.agentPreset !== undefined) parts.push(`agentPreset=${entry.agentPreset}`)
+    if (entry.origin !== undefined) parts.push(`origin=${entry.origin}`)
+    if (entry.parentSession !== undefined) {
+      const relation = entry.origin === 'subagent' ? 'direct subagent parent' : 'possible fork lineage'
+      parts.push(`parentSession=${entry.parentSession} (${relation})`)
+    }
     if (entry.title !== undefined) parts.push(`— ${entry.title}`)
     if (entry.cwd !== undefined) parts.push(`@ ${entry.cwd}`)
-    if (entry.archived) parts.push('[archived]')
-    if (entry.origin === 'subagent') parts.push('[subagent]')
     return parts.join(' ')
   })
   return [head, ...rows].join('\n')
@@ -63,8 +81,14 @@ export function renderDirectory(result: DirectoryRenderResult): string {
  * live Agent registry, and the workspace archive set).
  * @param agentCtx - the dedicated supervisor's agent-scoped context.
  * @param sessionId - the exact supervisor session id the tool is bound to.
+ * @param isSupervisorActive - private runtime capability that closes before teardown.
  */
-export function registerDirectoryTool(ctx: Context, agentCtx: Context, sessionId: SessionId): void {
+export function registerDirectoryTool(
+  ctx: Context,
+  agentCtx: Context,
+  sessionId: SessionId,
+  isSupervisorActive: () => boolean,
+): void {
   agentCtx.tools.register(defineTool({
     name: SUPERVISOR_LIST_SESSIONS_TOOL,
     description:
@@ -72,9 +96,10 @@ export function registerDirectoryTool(ctx: Context, agentCtx: Context, sessionId
       + 'subagent — as a bounded, deterministically ordered directory. Use it to discover the sessions '
       + 'and agents you can observe and coordinate. It is strictly read-only: it never resumes, wakes, '
       + 'or writes any subject session, and it reads no session beyond its title. Each row carries id, '
-      + 'optional title, cwd, parent, origin, and preset, creation time, live/persisted flags, agent '
-      + 'status (running, idle, or absent), and archived state; the result also reports total and whether '
-      + 'the bound truncated the page.',
+      + 'optional title, cwd, parentSession, origin, and agentPreset, creation time, live/persisted flags, agent '
+      + 'status (running, idle, or absent), and archived state. A parentSession is the direct subagent parent '
+      + 'only when origin is subagent; otherwise it may denote fork lineage. The result also reports total '
+      + 'and whether the bound truncated the page.',
     parameters: {},
     output: {
       schema: {
@@ -111,8 +136,11 @@ export function registerDirectoryTool(ctx: Context, agentCtx: Context, sessionId
     isConcurrencySafe: () => true,
     execute: async (_args, exec) => {
       const agent = exec.agent
-      if (agent === undefined || agent.id !== sessionId) {
-        throw new Error('supervisor_list_sessions is only available to the dedicated supervisor session')
+      if (!isSupervisorActive()
+        || agent === undefined
+        || agent.id !== sessionId
+        || ctx.agents.get(sessionId) !== agent) {
+        throw new Error('supervisor_list_sessions is only available to the exact live supervisor Agent')
       }
       const sessionQuery = ctx.get('sessionQuery') as DirectoryDeps['sessionQuery'] | undefined
       if (sessionQuery === undefined) {

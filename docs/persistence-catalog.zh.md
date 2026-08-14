@@ -708,6 +708,17 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 
 来源：[`packages/subagent/subagent/src/descriptor.ts:37`](../packages/subagent/subagent/src/descriptor.ts)
 
+<a id="subagentmanager-mode--log-only"></a>
+
+#### `subagent/manager-mode` — log-only
+
+```ts persistence-catalog
+/** Opt-in root identity consumed by the Host manager relay. */
+'subagent/manager-mode': ManagerModeMarker
+```
+
+来源：[`packages/subagent/subagent/src/manager-mode.ts:44`](../packages/subagent/subagent/src/manager-mode.ts)
+
 ### `todo/*`
 
 <a id="todowrite--log-only"></a>

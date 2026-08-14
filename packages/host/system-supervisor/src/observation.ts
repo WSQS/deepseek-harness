@@ -58,13 +58,22 @@ export interface ObservationRecord {
 /** Default per-record excerpt budget when the caller names none. */
 export const DEFAULT_MAX_OBSERVATION_CHARS = 2000
 
-/** Bound one text excerpt to a character budget with a trailing ellipsis. */
+/**
+ * Bound one text excerpt to a character budget with a trailing ellipsis.
+ * @param text - complete source text.
+ * @param budget - maximum returned character count.
+ * @returns the original text or its bounded form.
+ */
 export function truncate(text: string, budget: number): string {
   if (text.length <= budget) return text
   return `${text.slice(0, Math.max(0, budget - 1))}…`
 }
 
-/** Fold model-facing content blocks into one readable text excerpt. */
+/**
+ * Fold model-facing content blocks into one readable text excerpt.
+ * @param blocks - model-facing content to render.
+ * @returns readable text with non-text blocks represented or omitted by policy.
+ */
 export function contentText(blocks: readonly ContentBlock[]): string {
   const parts: string[] = []
   for (const block of blocks) {
@@ -166,6 +175,7 @@ export function observeEvent(
  * @param dropped - records dropped since the previous delivery (relay overflow);
  *   non-zero folds a synthetic notice into the batch header so the supervisor
  *   can tell that older observations were lost.
+ * @returns one identified Supervisor observation message.
  */
 export function buildObservationMessage(records: readonly ObservationRecord[], dropped = 0): UserMessage {
   const lines = [`[System supervisor observation batch: ${records.length} records${dropped > 0 ? `, ${dropped} dropped` : ''}]`]
@@ -221,7 +231,10 @@ export class ObservationBatcher {
     })
   }
 
-  /** Admit one record, flushing immediately when the size bound is reached. */
+  /**
+   * Admit one record, flushing immediately when the size bound is reached.
+   * @param record - selected observation to accumulate.
+   */
   push(record: ObservationRecord): void {
     if (this.disposed) return
     if (this.records.length === 0) {
@@ -316,7 +329,10 @@ export class ObservationRelay {
     this.now = options.now ?? Date.now
   }
 
-  /** Admit one record, dropping it when its session sequence was already seen. */
+  /**
+   * Admit one record, dropping it when its session sequence was already seen.
+   * @param record - selected observation to de-duplicate and queue.
+   */
   push(record: ObservationRecord): void {
     if (this.disposed) return
     const previous = this.highWater.get(record.sessionId)

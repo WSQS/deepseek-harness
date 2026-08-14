@@ -46,10 +46,10 @@ DeepSeek Harness 的领域词汇为每个概念规定一个规范术语。各术
 
 ## 系统监督
 
-- **System Supervisor**：系统级中央管理者，由一个 Host 所有的 [Supervisor Runtime](#supervisor-runtime) 加上一个专用的 [Supervisor Session](#supervisor-session) 组成。它观察并指挥当前 Host 内所有工作区的全部 live 与 cold 会话及 agent，是一种 [控制平面](#control-plane) 构造，区别于普通的会话级 [Team Manager](#team-manager)。<a id="system-supervisor"></a>
-- **Supervisor Runtime**：[System Supervisor](#system-supervisor) 中由 Host 提供服务的那一半：它发现会话与 agent，创建并在重启后恢复唯一的 [Supervisor Session](#supervisor-session)，并路由 [观察](#observation) 与 [命令](#command) 流量。它是 Host 服务，绝不是 agent 贡献。<a id="supervisor-runtime"></a>
-- **Supervisor Session**：Host 创建并在重启后恢复的那个唯一的专用 AI 会话；是 [System Supervisor](#system-supervisor) 面向模型的那一半。它接收 [观察](#observation)，并在与其他每个会话相同的沙箱、审批与权限策略下发出 [命令](#command)。<a id="supervisor-session"></a>
-- **Team Manager**：管理某一个根会话自身 subagent 树的会话级管理者；即更名后的原「central manager」预设。它只观察并指挥自己的后代，不能声称具有系统权威。<a id="team-manager"></a>
+- **System Supervisor**：系统级中央管理者，由一个 Host 所有的 [Supervisor Runtime](#supervisor-runtime) 加上一个专用的 [Supervisor Session](#supervisor-session) 组成。它发现并观察当前 Host 每个工作区的会话，并向受支持的存活 Agent 发送命令；它是一种[控制平面](#control-plane)构造，区别于普通的会话级 [Team Manager](#team-manager)。<a id="system-supervisor"></a>
+- **Supervisor Runtime**：[System Supervisor](#system-supervisor) 中由 Host 提供服务的那一半：它创建并在重启后恢复唯一的 [Supervisor Session](#supervisor-session)，提供 Host 全局会话目录，中继有界[观察](#observation)，并准入受支持的存活[命令](#command)。它是 Host 服务，绝不是 agent 贡献。<a id="supervisor-runtime"></a>
+- **Supervisor Session**：Host 创建并在重启后恢复的那个唯一专用 AI 会话；是 [System Supervisor](#system-supervisor) 面向模型的那一半。它接收[观察](#observation)并发出[命令](#command)，而目标保留既有的沙箱、审批、文件系统、生命周期与 settlement 策略。<a id="supervisor-session"></a>
+- **Team Manager**：管理某一个根会话自身存活 subagent 树的会话级管理者；即更名后的原「central manager」预设。它的观察血缘与命令权威都局限在该树中，不能声称具有系统权威。<a id="team-manager"></a>
 - **观察**：把受监督会话或 agent 的活动只读、单向中继给 [Supervisor Session](#supervisor-session) 的记录。观察从不改变被观察对象，也不携带任何命令权威。<a id="observation"></a>
 - **命令**：[System Supervisor](#system-supervisor) 通过 [控制平面](#control-plane) 发给目标会话或 agent 的指令。命令绝不绕过目标本就执行的沙箱、审批或文件权限策略，且不同于斜杠式的人类命令。<a id="command"></a>
 - **控制平面**：监督层面：对每个在范围内会话与 agent 的发现、[观察](#observation)、[命令](#command) 路由与状态汇总。它观察并指挥，但不执行被监督的工作。<a id="control-plane"></a>

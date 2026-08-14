@@ -10,8 +10,8 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { LlmAdapter } from '@deepseek-ai/dsh-llm'
+import type { CallId as CallIdType, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { CallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import SubagentRuntime from '../src/index.ts'
 import type { SupervisorAuthority } from '../src/index.ts'
@@ -92,7 +92,7 @@ function userTexts(events: readonly SessionEvent[]): string[] {
     : [])
 }
 
-function supervisorSource(senderSessionId: SessionId, commandId: string) {
+function supervisorSource(senderSessionId: SessionId, commandId: CallIdType) {
   return { kind: 'supervisor' as const, form: 'relay' as const, senderSessionId, commandId }
 }
 
@@ -102,7 +102,7 @@ function followupSupervisor(
   childId: SessionId,
   content: ReturnType<typeof message>,
   signal: AbortSignal = testSignal,
-  commandId = 'cmd-1',
+  commandId = CallId('cmd-1'),
 ) {
   return ctx.subagents.followupSupervisor(authority, childId, content, {
     source: supervisorSource(SessionId('supervisor'), commandId),
@@ -141,6 +141,14 @@ describe('SubagentRuntime supervisor follow-up', () => {
     expect(first).not.toBe(second)
     expect(first).toBeTypeOf('object')
     expect(second).toBeTypeOf('object')
+  })
+
+  it('revokes an authority reference for later deliveries', async () => {
+    const { ctx } = await setup([])
+    const authority = ctx.subagents.mintSupervisorAuthority()
+    ctx.subagents.revokeSupervisorAuthority(authority)
+    await expect(followupSupervisor(ctx, authority, SessionId('missing'), message('revoked')))
+      .rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
   it('delivers to a live child under a minted authority, leaving settlement to the durable parent', async () => {

@@ -261,6 +261,15 @@ export class SubagentRuntime extends Service {
   }
 
   /**
+   * Revoke one exact supervisor-authority credential. If continuation services
+   * already left, their process-local credential set left with them.
+   * @param authority - the exact credential to revoke.
+   */
+  revokeSupervisorAuthority(authority: SupervisorAuthority): void {
+    this.continuations?.revokeSupervisorAuthority(authority)
+  }
+
+  /**
    * Deliver one later message to a live continuable child under a minted
    * supervisor authority, without becoming that child's direct parent. Only a
    * resident, non-closing Activation is addressable; an absent or cold child

@@ -555,23 +555,44 @@ const TOOL_PACKAGES: ToolPackage[] = [
   {
     pkg: '@deepseek-ai/dsh-host-system-supervisor',
     dir: 'system-supervisor',
-    source: 'packages/host/system-supervisor/src/directory-tool.ts',
-    requires: ['ctx.tools', 'ctx.sessionQuery (execution time)', 'ctx.agents (execution time)', 'ctx.workspaceRegistry (execution time)'],
-    writes: ['tool/call', 'tool/result'],
+    source: {
+      supervisor_list_sessions: 'packages/host/system-supervisor/src/directory-tool.ts',
+      supervisor_send_message: 'packages/host/system-supervisor/src/command-tool.ts',
+    },
+    requires: [
+      'ctx.tools',
+      'ctx.sessionQuery (directory execution time)',
+      'ctx.workspaceRegistry (directory execution time)',
+      'ctx.agents (execution time)',
+      'ctx.subagents (command admission)',
+    ],
+    writes: [
+      'tool/call',
+      'tool/result',
+      'target agent/inbox/spliced on command acceptance',
+      'target user/message when the command is claimed',
+    ],
     async mount(ctx) {
       await ctx.plugin(SessionStore)
+      await ctx.plugin(AgentRegistry)
+      await ctx.plugin(SubagentRuntime)
+      const authority = ctx.subagents.mintSupervisorAuthority()
       const session = ctx.sessions.create(SessionId('tool-catalog-supervisor'))
       const agent = { id: session.id, session } as Agent
       await mountCatalogChildScope(ctx, (childCtx) => {
-        SystemSupervisor.registerDirectoryTool(ctx, childCtx, agent.id)
+        const isSupervisorActive = (): boolean => true
+        SystemSupervisor.registerDirectoryTool(ctx, childCtx, agent.id, isSupervisorActive)
+        SystemSupervisor.registerSupervisorCommandTool(ctx, childCtx, agent.id, authority, isSupervisorActive)
       }, agent, ['tools'])
     },
     scope: ctx => catalogChildScopes.get(ctx) as Agent,
     note:
-      'Registered only by the Host runtime into its single dedicated Supervisor Session; it is not part '
-      + 'of any agent preset, so a copied `system-supervisor` preset never grants it, and execution fails '
-      + 'closed outside that session. It is strictly read-only: it lists every live and persisted session '
-      + 'across all workspaces without resuming, waking, or writing any of them.',
+      'Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is '
+      + 'part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution '
+      + 'fails closed outside that session. The directory is read-only. The command tool admits only live '
+      + 'ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, '
+      + 'and preserves the '
+      + 'target\'s sandbox, approval, filesystem, lifecycle, and settlement policy.',
   },
 ]
 

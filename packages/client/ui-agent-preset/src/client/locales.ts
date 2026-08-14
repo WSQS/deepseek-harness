@@ -49,7 +49,7 @@ export const en: Record<AgentPresetSettingsKey, string> = {
     'Built for creating custom agent presets, with all Standard mode capabilities plus runtime inspection, plugin experiments, and preset-authoring guidance.',
   presetSupervisorName: 'Supervisor mode',
   presetSupervisorDescription:
-    'System-level central manager: when designated by the Host, observes and commands sessions and agents across all workspaces, delegating and coordinating work without bypassing the sandbox or approval.',
+    'System-level central manager: when designated by the Host, discovers and observes sessions across all workspaces and sends next-turn commands to supported live agents without bypassing the sandbox or approval.',
   duplicate: 'Duplicate',
   duplicateUnavailable: 'This deployment has no writable preset directory',
   delete: 'Delete',
@@ -111,7 +111,7 @@ export const zh: Record<AgentPresetSettingsKey, string> = {
   presetCordisName: '创造模式',
   presetCordisDescription: '用于创建自定义 Agent preset：具备标准模式的全部能力，并提供运行时检查、插件实验和 preset 创作指导。',
   presetSupervisorName: '系统监督模式',
-  presetSupervisorDescription: '系统级中央管理者：由 Host 指定后观察并命令全部工作区的会话与 Agent，负责委派与协调，且绝不绕过沙箱或审批。',
+  presetSupervisorDescription: '系统级中央管理者：由 Host 指定后发现并观察全部工作区的会话，向受支持的存活 Agent 发送下一轮命令，且绝不绕过沙箱或审批。',
   duplicate: '复制',
   duplicateUnavailable: '此部署未配置可写的预设目录',
   delete: '删除',

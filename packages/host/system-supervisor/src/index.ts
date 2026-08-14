@@ -1,7 +1,7 @@
 /**
  * System supervisor: a Host-owned control-plane runtime that maintains one
- * dedicated AI Supervisor Session and relays a read-only, bounded stream of
- * other sessions' committed activity into it.
+ * dedicated AI Supervisor Session, relays a read-only bounded stream of other
+ * sessions' committed activity, and injects controlled live-session commands.
  *
  * The supervisor identity is Host-owned and durable (a persisted session id),
  * never asserted by a log marker or a preset, so an ordinary session cannot
@@ -30,6 +30,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type { SupervisorAuthority } from '@deepseek-ai/dsh-subagent'
 import {
   buildObservationMessage,
   DEFAULT_MAX_BATCH_MS,
@@ -43,6 +44,11 @@ import {
 } from './observation.ts'
 import type { ObservationDelivery } from './observation.ts'
 import { registerDirectoryTool, renderDirectory, SUPERVISOR_LIST_SESSIONS_TOOL } from './directory-tool.ts'
+import {
+  registerSupervisorCommandTool,
+  renderSupervisorCommand,
+  SUPERVISOR_SEND_MESSAGE_TOOL,
+} from './command-tool.ts'
 
 export {
   buildObservationMessage,
@@ -77,11 +83,13 @@ export type {
 } from './directory.ts'
 export { registerDirectoryTool, renderDirectory, SUPERVISOR_LIST_SESSIONS_TOOL }
 export type { DirectoryRenderEntry, DirectoryRenderResult } from './directory-tool.ts'
+export { registerSupervisorCommandTool, renderSupervisorCommand, SUPERVISOR_SEND_MESSAGE_TOOL }
+export type { SupervisorCommandResult } from './command-tool.ts'
 
 /** Cordis plugin name. */
 export const name = 'system-supervisor'
 /** Services the enabled runtime needs; absent, the plugin never activates. */
-export const inject = ['agents', 'sessions', 'settings', 'sessionPersistence', 'agentPresets']
+export const inject = ['agents', 'sessions', 'settings', 'sessionPersistence', 'agentPresets', 'subagents']
 
 /** Shipped preset the dedicated Supervisor Session is composed from. */
 export const SUPERVISOR_PRESET_ID = 'system-supervisor'
@@ -103,8 +111,9 @@ export const SUPERVISOR_SETTINGS_SCHEMA: z<SupervisorSettings> = z.object({
 export interface Config {
   /** Master switch; false (the default) leaves the default mode untouched. */
   enabled?: boolean
-  /** Optional model route; falls back to the deployment default model. */
+  /** Optional provider route; pair it with {@link model}, or the deployment default is used. */
   provider?: string
+  /** Optional model id; pair it with {@link provider}, or the deployment default is used. */
   model?: string
   /** Flush as soon as this many observations accumulate. */
   maxBatchSize?: number
@@ -130,7 +139,12 @@ export const Config: z<Config> = z.object({
   minDeliveryIntervalMs: z.number().min(1).default(DEFAULT_MIN_DELIVERY_INTERVAL_MS),
 })
 
-/** Resolve the supervisor's model route: explicit config, then the default model. */
+/**
+ * Resolve the supervisor's model route: explicit config, then the default model.
+ * @param ctx - Host context supplying the optional deployment default.
+ * @param config - validated supervisor configuration.
+ * @returns the complete explicit or default Agent route, or an empty route.
+ */
 export function resolveAgentOptions(ctx: Context, config: Config): AgentOptions {
   if (config.provider !== undefined && config.model !== undefined) {
     return { provider: config.provider, model: config.model }
@@ -148,11 +162,14 @@ class SupervisorRuntime {
   private readonly batcher: ObservationBatcher
   private readonly relay: ObservationRelay
   private readonly disposeRelay: () => void
+  private readonly supervisorAuthority: SupervisorAuthority
+  private active = true
 
   constructor(
     private readonly ctx: Context,
     private readonly config: Config,
   ) {
+    this.supervisorAuthority = ctx.subagents.mintSupervisorAuthority()
     this.relay = new ObservationRelay({
       /* v8 ignore next -- schema default resolves this; the fallback is defensive */
       maxPendingRecords: config.maxPendingRecords ?? DEFAULT_MAX_PENDING_RECORDS,
@@ -182,14 +199,17 @@ class SupervisorRuntime {
   }
 
   /** Stop observation and dispose the live supervisor handle; the session stays durable. */
-  dispose(): void {
+  async dispose(): Promise<void> {
+    if (!this.active) return
+    this.active = false
     this.disposeRelay()
     this.batcher.dispose()
     this.relay.dispose()
+    this.ctx.subagents.revokeSupervisorAuthority(this.supervisorAuthority)
     this.agent = undefined
     const handle = this.handle
     this.handle = undefined
-    void handle?.dispose()
+    await handle?.dispose()
   }
 
   private observe(session: Session, event: SessionEvent): void {
@@ -246,10 +266,18 @@ class SupervisorRuntime {
     })
   }
 
-  /** Compose the dedicated session from its preset and install its Host-only tool. */
+  /** Compose the dedicated session from its preset and install its Host-only tools. */
   private async mountPreset(agentCtx: Context, presetId: string, sessionId: SessionId): Promise<void> {
     await this.ctx.agentPresets.mount(agentCtx, presetId)
-    registerDirectoryTool(this.ctx, agentCtx, sessionId)
+    const isSupervisorActive = (): boolean => this.active
+    registerDirectoryTool(this.ctx, agentCtx, sessionId, isSupervisorActive)
+    registerSupervisorCommandTool(
+      this.ctx,
+      agentCtx,
+      sessionId,
+      this.supervisorAuthority,
+      isSupervisorActive,
+    )
   }
 
   /** A stable, GUI-visible workspace directory for the dedicated session. */
@@ -270,11 +298,18 @@ export function apply(ctx: Context, config: Config): void {
   if (config.enabled !== true) return
   const runtime = new SupervisorRuntime(ctx, config)
   ctx.effect(() => {
-    const started = runtime.start()
-    /* v8 ignore next 3 -- startup failure is a defensive, logged no-op */
-    started.catch((error: unknown) => {
+    const settled = runtime.start().then(undefined, async (error: unknown) => {
+      /* v8 ignore next 6 -- startup failure and cleanup failure are defensive logging paths */
       ctx.logger.warn('system-supervisor: startup failed: %s', errorChain(error))
+      try {
+        await runtime.dispose()
+      } catch (cleanupError: unknown) {
+        ctx.logger.warn('system-supervisor: startup cleanup failed: %s', errorChain(cleanupError))
+      }
     })
-    return () => { runtime.dispose() }
+    return async () => {
+      await settled
+      await runtime.dispose()
+    }
   }, 'systemSupervisor.runtime()')
 }

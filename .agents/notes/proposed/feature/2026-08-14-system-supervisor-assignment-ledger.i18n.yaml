@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/proposed/feature/2026-08-14-system-supervisor-assignment-ledger.md
-2026-08-14-system-supervisor-assignment-ledger.md: 750faccf52fdf20aec2b8783bc1ab4776453b989
-2026-08-14-system-supervisor-assignment-ledger.zh.md: 747cc6550d6bb3c7eb0213a56fba8c10367640ed
+2026-08-14-system-supervisor-assignment-ledger.md: 8d1b2068fbc9462239a48f451504973886223bd2
+2026-08-14-system-supervisor-assignment-ledger.zh.md: 344313f548c3e2691c53deae713d8a2b5ab9fce6
