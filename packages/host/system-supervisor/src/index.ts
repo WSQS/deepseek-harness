@@ -39,6 +39,7 @@ import {
   observeEvent,
 } from './observation.ts'
 import type { ObservationRecord } from './observation.ts'
+import { registerDirectoryTool, renderDirectory, SUPERVISOR_LIST_SESSIONS_TOOL } from './directory-tool.ts'
 
 export {
   buildObservationMessage,
@@ -56,6 +57,18 @@ export type {
   SupervisorObservationSource,
   SupervisorObservedKind,
 } from './observation.ts'
+export {
+  buildDirectory,
+  DEFAULT_DIRECTORY_LIMIT,
+  listSupervisorDirectory,
+} from './directory.ts'
+export type {
+  DirectoryDeps,
+  SupervisorDirectoryEntry,
+  SupervisorDirectoryResult,
+} from './directory.ts'
+export { registerDirectoryTool, renderDirectory, SUPERVISOR_LIST_SESSIONS_TOOL }
+export type { DirectoryRenderEntry, DirectoryRenderResult } from './directory-tool.ts'
 
 /** Cordis plugin name. */
 export const name = 'system-supervisor'
@@ -197,20 +210,21 @@ class SupervisorRuntime {
       return this.ctx.agents.resume({
         resumeSessionId: sessionId,
         agentOptions,
-        setup: agentCtx => this.mountPreset(agentCtx, presetId),
+        setup: agentCtx => this.mountPreset(agentCtx, presetId, sessionId),
       })
     }
     return this.ctx.agents.create({
       sessionId,
       meta: { agentPreset: SUPERVISOR_PRESET_ID, cwd: await this.supervisorCwd() },
       agentOptions,
-      setup: agentCtx => this.mountPreset(agentCtx, SUPERVISOR_PRESET_ID),
+      setup: agentCtx => this.mountPreset(agentCtx, SUPERVISOR_PRESET_ID, sessionId),
     })
   }
 
-  /** Compose the dedicated session from its preset; injects no prompt or identity. */
-  private async mountPreset(agentCtx: Context, presetId: string): Promise<void> {
+  /** Compose the dedicated session from its preset and install its Host-only tool. */
+  private async mountPreset(agentCtx: Context, presetId: string, sessionId: SessionId): Promise<void> {
     await this.ctx.agentPresets.mount(agentCtx, presetId)
+    registerDirectoryTool(this.ctx, agentCtx, sessionId)
   }
 
   /** A stable, GUI-visible workspace directory for the dedicated session. */

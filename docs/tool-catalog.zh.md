@@ -41,6 +41,7 @@
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`、`owning Agent session` | `tool/call`、`todo/write`、`tool/result` | - | todo_write 是会话所有的状态；UI 将最新的 todo/write 事件渲染为检查清单。`allowParallelInProgress` 是没有默认值的必填项，因此本目录明确选择 `true`，对应描述允许同时存在多个 `in_progress` 项。选择 `false` 的部署会获得同一工具，但描述会要求只能有 1 个活动任务。 |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`、`ctx.workflowEngine`、`ctx.systemPrompt`、`a calling Agent (exec.agent parents the script children)` | `tool/call`、`tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`、`web_search` | `ctx.tools`、`ctx.web`、`ctx.systemPrompt` | `tool/call`、`tool/result` | - | web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可见 schema 在更换后端时保持稳定。 |
+| `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions` | `ctx.tools`、`ctx.sessionQuery (execution time)`、`ctx.agents (execution time)`、`ctx.workspaceRegistry (execution time)` | `tool/call`、`tool/result` | - | 仅由宿主运行时注入其唯一专用监督者会话；不属于任何 agent preset，因此复制 `system-supervisor` preset 永远得不到它，且在该会话之外执行会 fail closed。它严格只读：列出全部工作区的每个存活与已持久化会话，而不恢复、唤醒或写入其中任何一个。 |
 
 <a id="deepseek-aidsh-tool-ask-user"></a>
 
@@ -1876,3 +1877,22 @@ todo_write 是会话所有的状态；UI 将最新的 todo/write 事件渲染为
 来源：[`packages/web/tool-web/src/index.ts`](../packages/web/tool-web/src/index.ts)
 
 web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可见 schema 在更换后端时保持稳定。
+
+<a id="deepseek-aidsh-host-system-supervisor"></a>
+
+## `@deepseek-ai/dsh-host-system-supervisor`
+
+### `supervisor_list_sessions`
+
+列出当前宿主全部工作区的每个会话——存活与已持久化、顶层与子代理——作为一个有界、确定性排序的目录。用它来发现你可以观察与协调的会话与代理。它严格只读：绝不恢复、唤醒或写入任何目标会话，且除标题外不读取任何会话。每行携带 id、可选标题、cwd、parent、origin 与 preset、创建时间、live/persisted 标志、代理状态（running、idle 或 absent）以及归档状态；结果还报告 total 以及该有界页是否被截断。
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+来源：[`packages/host/system-supervisor/src/directory-tool.ts`](../packages/host/system-supervisor/src/directory-tool.ts)
+
+仅由宿主运行时注入其唯一专用监督者会话；不属于任何 agent preset，因此复制 `system-supervisor` preset 永远得不到它，且在该会话之外执行会 fail closed。它严格只读：列出全部工作区的每个存活与已持久化会话，而不恢复、唤醒或写入其中任何一个。

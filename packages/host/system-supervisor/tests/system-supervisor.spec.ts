@@ -14,6 +14,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import FileSettingsProvider from '@deepseek-ai/dsh-settings-file'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { SUPERVISOR_LIST_SESSIONS_TOOL } from '../src/directory-tool.ts'
 import { contentText } from '../src/observation.ts'
 import * as SystemSupervisor from '../src/index.ts'
 
@@ -119,6 +120,14 @@ describe('system supervisor', () => {
     expect(agent.session.events.some(event => event.type === 'turn/start')).toBe(false)
     expect(agent.session.events.some(event => event.type === 'subagent/manager-mode' || event.type.startsWith('supervisor/'))).toBe(false)
     expect(bench.adapter.requests).toHaveLength(0)
+  })
+
+  it('injects the read-only directory tool into the dedicated supervisor session only', async () => {
+    const bench = await setup({})
+    const agent = await supervisor(bench)
+    expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL, agent)).toBeDefined()
+    expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL)).toBeUndefined()
+    expect(bench.ctx.tools.schemas().some(schema => schema.name === SUPERVISOR_LIST_SESSIONS_TOOL)).toBe(false)
   })
 
   it('observes an unrelated root session in another workspace and wakes the supervisor', async () => {

@@ -63,6 +63,7 @@ import * as ToolWeb from '@deepseek-ai/dsh-tool-web'
 import VmWorkflowEngine from '@deepseek-ai/dsh-workflow-worker-thread'
 import * as ToolRalph from '@deepseek-ai/dsh-tool-ralph'
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow'
+import * as SystemSupervisor from '@deepseek-ai/dsh-host-system-supervisor'
 import { githubSlug } from './verify-md-links.ts'
 
 /** Attachment seam marker that makes the attachments-conditional `read_image` schema harvestable. */
@@ -550,6 +551,27 @@ const TOOL_PACKAGES: ToolPackage[] = [
     },
     note:
       'web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps.',
+  },
+  {
+    pkg: '@deepseek-ai/dsh-host-system-supervisor',
+    dir: 'system-supervisor',
+    source: 'packages/host/system-supervisor/src/directory-tool.ts',
+    requires: ['ctx.tools', 'ctx.sessionQuery (execution time)', 'ctx.agents (execution time)', 'ctx.workspaceRegistry (execution time)'],
+    writes: ['tool/call', 'tool/result'],
+    async mount(ctx) {
+      await ctx.plugin(SessionStore)
+      const session = ctx.sessions.create(SessionId('tool-catalog-supervisor'))
+      const agent = { id: session.id, session } as Agent
+      await mountCatalogChildScope(ctx, (childCtx) => {
+        SystemSupervisor.registerDirectoryTool(ctx, childCtx, agent.id)
+      }, agent, ['tools'])
+    },
+    scope: ctx => catalogChildScopes.get(ctx) as Agent,
+    note:
+      'Registered only by the Host runtime into its single dedicated Supervisor Session; it is not part '
+      + 'of any agent preset, so a copied `system-supervisor` preset never grants it, and execution fails '
+      + 'closed outside that session. It is strictly read-only: it lists every live and persisted session '
+      + 'across all workspaces without resuming, waking, or writing any of them.',
   },
 ]
 

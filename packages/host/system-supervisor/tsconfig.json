@@ -27,6 +27,9 @@
       "path": "../../core/system-prompt"
     },
     {
+      "path": "../../core/tools"
+    },
+    {
       "path": "../../goal/goal"
     },
     {
@@ -40,6 +43,9 @@
     },
     {
       "path": "../../session/session-persistence"
+    },
+    {
+      "path": "../../session-query/session-query"
     },
     {
       "path": "../../settings/settings"
