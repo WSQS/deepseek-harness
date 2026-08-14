@@ -43,3 +43,16 @@ DeepSeek Harness 的领域词汇为每个概念规定一个规范术语。各术
 - **Ralph 循环**：一次面向不可变目标的前台全新 agent 工作流运行。它是由工作流和 subagent 原语组合而成的面向模型的工具策略，不是同会话目标、agent loop（智能体循环）模式、调度器或通用工作流脚本功能。<a id="ralph-loop"></a>
 - **Ralph Round**：[Ralph 循环](#ralph-loop)中的一个全新子会话。子会话不接收父会话或此前子会话的对话种子；共享工作区和一份有界的 [Ralph 交接](#ralph-handoff)承载跨 Round 的状态。<a id="ralph-round"></a>
 - **Ralph 交接**：从一个仍需继续的 Ralph Round 传给下一个 Ralph Round 的规范化、有界结构化报告，包含状态、摘要、证据、后续步骤和阻塞说明。它补充共享工作区，而不取代工作区的权威地位。<a id="ralph-handoff"></a>
+
+## 系统监督
+
+- **System Supervisor**：系统级中央管理者，由一个 Host 所有的 [Supervisor Runtime](#supervisor-runtime) 加上一个专用的 [Supervisor Session](#supervisor-session) 组成。它观察并指挥当前 Host 内所有工作区的全部 live 与 cold 会话及 agent，是一种 [控制平面](#control-plane) 构造，区别于普通的会话级 [Team Manager](#team-manager)。<a id="system-supervisor"></a>
+- **Supervisor Runtime**：[System Supervisor](#system-supervisor) 中由 Host 提供服务的那一半：它发现会话与 agent，创建并在重启后恢复唯一的 [Supervisor Session](#supervisor-session)，并路由 [观察](#observation) 与 [命令](#command) 流量。它是 Host 服务，绝不是 agent 贡献。<a id="supervisor-runtime"></a>
+- **Supervisor Session**：Host 创建并在重启后恢复的那个唯一的专用 AI 会话；是 [System Supervisor](#system-supervisor) 面向模型的那一半。它接收 [观察](#observation)，并在与其他每个会话相同的沙箱、审批与权限策略下发出 [命令](#command)。<a id="supervisor-session"></a>
+- **Team Manager**：管理某一个根会话自身 subagent 树的会话级管理者；即更名后的原「central manager」预设。它只观察并指挥自己的后代，不能声称具有系统权威。<a id="team-manager"></a>
+- **观察**：把受监督会话或 agent 的活动只读、单向中继给 [Supervisor Session](#supervisor-session) 的记录。观察从不改变被观察对象，也不携带任何命令权威。<a id="observation"></a>
+- **命令**：[System Supervisor](#system-supervisor) 通过 [控制平面](#control-plane) 发给目标会话或 agent 的指令。命令绝不绕过目标本就执行的沙箱、审批或文件权限策略，且不同于斜杠式的人类命令。<a id="command"></a>
+- **控制平面**：监督层面：对每个在范围内会话与 agent 的发现、[观察](#observation)、[命令](#command) 路由与状态汇总。它观察并指挥，但不执行被监督的工作。<a id="control-plane"></a>
+- **数据平面**：[控制平面](#control-plane) 所监督的普通会话与 agent 工作。当不存在 [System Supervisor](#system-supervisor) 时，会话在数据平面上原样运行。<a id="data-plane"></a>
+- **Workstream**：[System Supervisor](#system-supervisor) 的一种分组，用于指明一个独立的目标或问题，以及服务于它的 [Assignment](#assignment)。它是一种分组，不是调度器、队列或第二段对话。<a id="workstream"></a>
+- **Assignment**：跨会话账本记录，把监督者发出的 [命令](#command) 或一个被委派的工作单元绑定到目标会话，并随进展追踪其处置状态。Assignment 拥有自身的历史；它所引用的运行态属于目标会话自身的目标、todo、报告或 job 记录。<a id="assignment"></a>
