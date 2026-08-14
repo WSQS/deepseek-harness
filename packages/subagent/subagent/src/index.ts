@@ -271,8 +271,9 @@ export class SubagentRuntime extends Service {
    * @param content - the user-role content to deliver.
    * @param options - the message source fields and caller cancellation.
    * @returns the accepted message's inbox id.
-   * @throws when the authority was not minted here, the target is not a live
-   *   continuable child, or the message was not admitted.
+   * @throws when the authority was not minted here, the source is not a
+   *   supervisor command, the target is not a live continuable child, or the
+   *   message was not admitted.
    */
   async followupSupervisor(
     authority: SupervisorAuthority,

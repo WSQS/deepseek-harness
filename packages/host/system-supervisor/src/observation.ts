@@ -160,9 +160,18 @@ export function observeEvent(
   }
 }
 
-/** Assemble one delivered observation-batch message from accumulated records. */
-export function buildObservationMessage(records: readonly ObservationRecord[]): UserMessage {
-  const lines = [`[System supervisor observation batch: ${records.length} records]`]
+/**
+ * Assemble one delivered observation-batch message from accumulated records.
+ * @param records - the accumulated records in order.
+ * @param dropped - records dropped since the previous delivery (relay overflow);
+ *   non-zero folds a synthetic notice into the batch header so the supervisor
+ *   can tell that older observations were lost.
+ */
+export function buildObservationMessage(records: readonly ObservationRecord[], dropped = 0): UserMessage {
+  const lines = [`[System supervisor observation batch: ${records.length} records${dropped > 0 ? `, ${dropped} dropped` : ''}]`]
+  if (dropped > 0) {
+    lines.push(`[observation overflow: ${dropped} older records dropped since the previous batch]`)
+  }
   for (const record of records) {
     lines.push(`${record.label}\n${record.excerpt}`)
   }
@@ -193,9 +202,11 @@ export const DEFAULT_MAX_BATCH_SIZE = 64
 export const DEFAULT_MAX_BATCH_MS = 500
 
 /**
- * Bounded, deduplicating observation accumulator. Each record is admitted at
- * most once per push (callers own the high-water mark); the accumulator
- * flushes on a size or time bound, never growing past `maxBatchSize`.
+ * Bounded size/time observation accumulator. Each push appends exactly one
+ * record; the accumulator flushes on a size or time bound, never growing past
+ * `maxBatchSize`. Deduplication is not the batcher's job — callers that need
+ * per-session sequence de-duplication and backpressure own that above this
+ * accumulator (see {@link ObservationRelay}).
  */
 export class ObservationBatcher {
   private readonly records: ObservationRecord[] = []
@@ -236,5 +247,137 @@ export class ObservationBatcher {
     this.cancelTimer?.()
     this.cancelTimer = undefined
     this.records.length = 0
+  }
+}
+
+/** Default upper bound on queued, undelivered observation records. */
+export const DEFAULT_MAX_PENDING_RECORDS = 512
+/** Default minimum time between consecutive relay deliveries in milliseconds. */
+export const DEFAULT_MIN_DELIVERY_INTERVAL_MS = 1000
+
+/** One relay delivery: the accepted records plus the overflow folded since the previous delivery. */
+export interface ObservationDelivery {
+  readonly records: readonly ObservationRecord[]
+  /** Records dropped since the previous delivery because the queue was full. */
+  readonly dropped: number
+}
+
+/** Options for {@link ObservationRelay}. */
+export interface ObservationRelayOptions {
+  /** Upper bound on queued records; overflow drops the oldest. */
+  readonly maxPendingRecords: number
+  /** Upper bound on records per delivery; the remainder waits for the next interval. */
+  readonly maxDeliveryRecords: number
+  /** Minimum time between consecutive deliveries. */
+  readonly minDeliveryIntervalMs: number
+  /**
+   * Delivers one delivery synchronously; called with at least one record. The
+   * relay is single-flight, so this never re-enters while a delivery is in
+   * progress; it is an enqueue (fire-and-return), not an awaited drain.
+   */
+  readonly deliver: (delivery: ObservationDelivery) => void
+  /** Warns on overflow drops; defaults to `console.warn`. */
+  readonly warn?: (message: string) => void
+  /** Timer scheduler; defaults to `setTimeout`/`clearTimeout`. */
+  readonly schedule?: BatcherSchedule
+  /** Monotonic clock, injectable for tests; defaults to `Date.now`. */
+  readonly now?: () => number
+}
+
+/**
+ * Bounded, rate-limited observation relay between the accumulator and one
+ * agent inbox. It de-duplicates by a per-session sequence high-water mark
+ * (accepting a session's first record regardless of its sequence, so a
+ * zero-based sequence is not dropped), bounds the queued backlog
+ * (`maxPendingRecords`), and delivers at most `maxDeliveryRecords` per message
+ * with a single flight at a minimum cadence (`minDeliveryIntervalMs`).
+ * Overflow drops the oldest record and folds the count into the next delivery
+ * so the supervisor can see that older observations were lost; it never feeds
+ * that notice back into the selection set, so it cannot echo.
+ */
+export class ObservationRelay {
+  private readonly pending: ObservationRecord[] = []
+  private readonly highWater = new Map<SessionId, number>()
+  private dropped = 0
+  private lastDeliveryAt = -Infinity
+  private timer: (() => void) | undefined
+  private delivering = false
+  private disposed = false
+  private readonly scheduler: BatcherSchedule
+  private readonly warn: (message: string) => void
+  private readonly now: () => number
+
+  constructor(private readonly options: ObservationRelayOptions) {
+    this.scheduler = options.schedule ?? ((flush, afterMs) => {
+      const handle = setTimeout(flush, afterMs)
+      return () => { clearTimeout(handle) }
+    })
+    this.warn = options.warn ?? ((message: string) => { console.warn(message) })
+    this.now = options.now ?? Date.now
+  }
+
+  /** Admit one record, dropping it when its session sequence was already seen. */
+  push(record: ObservationRecord): void {
+    if (this.disposed) return
+    const previous = this.highWater.get(record.sessionId)
+    // The first record of a session is admitted regardless of its sequence,
+    // because a zero-based sequence (the very first appended event) must not
+    // be mistaken for "already seen".
+    if (previous !== undefined && record.seq <= previous) return
+    this.highWater.set(record.sessionId, record.seq)
+    this.pending.push(record)
+    this.dropOverflow()
+    this.armTimer()
+  }
+
+  /** Deliver up to `maxDeliveryRecords` queued records now; no-op while delivering. */
+  flush(): void {
+    if (this.disposed || this.delivering) return
+    this.cancelTimer()
+    if (this.pending.length === 0) return
+    this.delivering = true
+    try {
+      const records = this.pending.splice(0, this.options.maxDeliveryRecords)
+      const dropped = this.dropped
+      this.dropped = 0
+      this.lastDeliveryAt = this.now()
+      this.options.deliver({ records, dropped })
+    } finally {
+      this.delivering = false
+      this.armTimer()
+    }
+  }
+
+  /** Drop the pending timer and any queued records; no further delivery. */
+  dispose(): void {
+    this.disposed = true
+    this.cancelTimer()
+    this.pending.length = 0
+    this.dropped = 0
+  }
+
+  /** Drop the oldest records beyond the bound, counting and warning once per overflow. */
+  private dropOverflow(): void {
+    while (this.pending.length > this.options.maxPendingRecords) {
+      this.pending.shift()
+      if (this.dropped === 0) {
+        this.warn('system supervisor observation relay overflowed: older records dropped')
+      }
+      this.dropped += 1
+    }
+  }
+
+  /** Arm one delivery timer, respecting the rate limit and single flight. */
+  private armTimer(): void {
+    if (this.disposed || this.delivering || this.timer !== undefined || this.pending.length === 0) return
+    const elapsed = this.now() - this.lastDeliveryAt
+    const wait = Math.max(0, this.options.minDeliveryIntervalMs - elapsed)
+    this.timer = this.scheduler(() => { this.flush() }, wait)
+  }
+
+  /** Cancel any pending delivery timer. */
+  private cancelTimer(): void {
+    this.timer?.()
+    this.timer = undefined
   }
 }

@@ -121,7 +121,7 @@ describe('registerDirectoryTool', () => {
     const context = await mount()
     registerDirectoryTool(context, context, SessionId('supervisor'))
 
-    const result = await execute({ id: SessionId('other'), session: undefined as never } as Agent)
+    const result = await execute({ id: SessionId('other'), session: undefined as never } as unknown as Agent)
     expect(result.isError).toBe(true)
     expect(resultText(result)).toContain('only available to the dedicated supervisor session')
   })
@@ -130,7 +130,7 @@ describe('registerDirectoryTool', () => {
     const context = await mount()
     registerDirectoryTool(context, context, SessionId('supervisor'))
 
-    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as Agent)
+    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as unknown as Agent)
     expect(result.isError).toBe(true)
     expect(resultText(result)).toContain('session-query service is not mounted')
   })
@@ -147,7 +147,7 @@ describe('registerDirectoryTool', () => {
     context.provide('workspaceRegistry', { archivedSessionIds: [SessionId('cold-b')] })
     registerDirectoryTool(context, context, SessionId('supervisor'))
 
-    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as Agent)
+    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as unknown as Agent)
 
     expect(result.isError).toBe(false)
     expect(result.value).toMatchObject({
@@ -155,7 +155,7 @@ describe('registerDirectoryTool', () => {
       truncated: false,
     })
     interface DirectoryRow { id: string; cwd?: string; archived: boolean; agentStatus: string; origin?: string }
-    const sessions = (result.value as { sessions: DirectoryRow[] }).sessions
+    const sessions = (result.value as unknown as { sessions: DirectoryRow[] }).sessions
     expect(sessions.map(entry => entry.id)).toEqual([SessionId('live-a'), SessionId('cold-b'), SessionId('live-c')])
     expect(sessions[0]).toMatchObject({ cwd: '/w1', archived: false, agentStatus: 'absent' })
     expect('origin' in (sessions[0] as object)).toBe(false)
@@ -173,7 +173,7 @@ describe('registerDirectoryTool', () => {
     })
     registerDirectoryTool(context, context, SessionId('supervisor'))
 
-    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as Agent)
+    const result = await execute({ id: SessionId('supervisor'), session: undefined as never } as unknown as Agent)
 
     expect(result.isError).toBe(false)
     const sessions = (result.value as { sessions: Array<{ id: string; archived: boolean }> }).sessions

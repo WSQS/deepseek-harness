@@ -558,9 +558,11 @@ export class SubagentContinuationManager {
   /**
    * Deliver one later message to a known live continuable child under a minted
    * supervisor authority. Unlike {@link followup}, the caller is not the
-   * child's direct parent: lineage authorization, ownership acquisition, and
-   * the settlement `announced` flag are all deliberately skipped, so the
-   * child's settlement still resolves to its durable parent. Only a resident,
+   * child's direct parent: lineage authorization and ownership acquisition are
+   * both deliberately skipped, and the settlement `announced` flag is left to
+   * the child's durable parent, which owns that account. Settlement itself
+   * still resolves to the durable parent because `notifySettlement` reads the
+   * Activation's `parentSession`, never the caller. Only a resident,
    * non-closing Activation is addressable — an absent or cold child fails
    * closed rather than cold-resuming.
    * @param authority - the exact minted authority credential.
@@ -568,8 +570,9 @@ export class SubagentContinuationManager {
    * @param content - the user-role content to deliver.
    * @param options - the message source fields and caller cancellation.
    * @returns the accepted message's inbox id.
-   * @throws when the authority was not minted here, the target is not a live
-   *   continuable child, or the message was not admitted.
+   * @throws when the authority was not minted here, the source is not a
+   *   supervisor command, the target is not a live continuable child, or the
+   *   message was not admitted.
    */
   async followupSupervisor(
     authority: SupervisorAuthority,
@@ -583,15 +586,24 @@ export class SubagentContinuationManager {
         'UNAUTHORIZED',
       )
     }
-    if (this.draining) {
+    if (options.source.kind !== 'supervisor') {
       throw new SubagentError(
-        'continuable subagents are draining; the operation was not admitted',
-        'DRAINING',
+        `supervisor follow-up to "${childId}" requires a supervisor command source`,
+        'INVALID_SOURCE',
       )
     }
     // oxlint-disable-next-line typescript/require-await -- admission is synchronous inside the child lock, so there is nothing to await
     return this.locks.run(childId, async () => {
       options.signal.throwIfAborted()
+      // Re-check the admission cutoff inside the child lock, after the abort
+      // check, so a drain that starts while this critical section is queued
+      // still rejects before admission — mirroring `submitAdmitted`.
+      if (this.draining) {
+        throw new SubagentError(
+          'continuable subagents are draining; the operation was not admitted',
+          'DRAINING',
+        )
+      }
       const activation = this.activations.get(childId)
       if (activation === undefined) {
         throw new SubagentError(

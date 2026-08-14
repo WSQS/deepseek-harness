@@ -108,7 +108,7 @@ describe('buildDirectory', () => {
 
   it('omits absent title, cwd, parent, origin, and preset fields', () => {
     const result = buildDirectory([record('a', 1, false, false)], agents(), [], new Map(), DEFAULT_DIRECTORY_LIMIT)
-    const entry = result.sessions[0] as Record<string, unknown>
+    const entry = result.sessions[0] as unknown as Record<string, unknown>
     expect('title' in entry).toBe(false)
     expect('cwd' in entry).toBe(false)
     expect('parentSession' in entry).toBe(false)
@@ -168,6 +168,6 @@ describe('listSupervisorDirectory', () => {
     }
     const result = await listSupervisorDirectory(deps, DEFAULT_DIRECTORY_LIMIT)
     expect(result.sessions[0]).toMatchObject({ id: SessionId('a') })
-    expect('title' in (result.sessions[0] as Record<string, unknown>)).toBe(false)
+    expect('title' in (result.sessions[0] as unknown as Record<string, unknown>)).toBe(false)
   })
 })

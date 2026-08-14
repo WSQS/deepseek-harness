@@ -214,6 +214,18 @@ describe('SubagentRuntime supervisor follow-up', () => {
       .rejects.toMatchObject({ code: 'NOT_A_LIVE_CONTINUABLE' })
   })
 
+  it('rejects a non-supervisor command source before admission', async () => {
+    const { ctx, parent } = await setup([textResponse('first')])
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeDefined() })
+
+    const authority = ctx.subagents.mintSupervisorAuthority()
+    await expect(ctx.subagents.followupSupervisor(authority, started.childId, message('wrong source'), {
+      source: { kind: 'user' },
+      signal: testSignal,
+    })).rejects.toMatchObject({ code: 'INVALID_SOURCE' })
+  })
+
   it('rejects a child whose Activation is closing', async () => {
     const { ctx, parent } = await setup([textResponse('first')])
     const started = await ctx.subagents.startContinuable(startSpec(parent))
@@ -244,6 +256,24 @@ describe('SubagentRuntime supervisor follow-up', () => {
     const authority = ctx.subagents.mintSupervisorAuthority()
     await expect(followupSupervisor(ctx, authority, started.childId, message('too late')))
       .rejects.toMatchObject({ code: 'DRAINING' })
+  })
+
+  it('rejects when draining begins after the follow-up is queued on the child lock', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseFirst.promise }])
+    const { ctx, parent } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    const authority = ctx.subagents.mintSupervisorAuthority()
+    const pending = followupSupervisor(ctx, authority, started.childId, message('raced command'))
+    // `drain()` closes admission synchronously before its first await, so this
+    // flips the cutoff while the follow-up's child-lock critical section is
+    // still queued — the in-lock re-check must reject it rather than admit.
+    const draining = drainManager(ctx)
+    await expect(pending).rejects.toMatchObject({ code: 'DRAINING' })
+    releaseFirst.resolve(undefined)
+    await draining
   })
 
   it('rejects an aborted signal before admission', async () => {

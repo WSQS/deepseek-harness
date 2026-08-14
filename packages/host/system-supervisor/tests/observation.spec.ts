@@ -1,6 +1,6 @@
 /** Pure selection and batching behavior of the system-supervisor observation relay. */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
@@ -11,10 +11,11 @@ import {
   buildObservationMessage,
   contentText,
   ObservationBatcher,
+  ObservationRelay,
   observeEvent,
   truncate,
 } from '../src/observation.ts'
-import type { ObservationRecord } from '../src/observation.ts'
+import type { ObservationDelivery, ObservationRecord, ObservationRelayOptions } from '../src/observation.ts'
 
 let ctx: Context
 afterEach(async () => {
@@ -211,14 +212,156 @@ describe('ObservationBatcher', () => {
   })
 })
 
+describe('ObservationRelay', () => {
+  /** A relay wired to a manual scheduler and clock, capturing deliveries and warnings. */
+  function makeRelay(overrides: Partial<ObservationRelayOptions> = {}) {
+    const scheduled: Array<{ flush: () => void; afterMs: number }> = []
+    const delivered: ObservationDelivery[] = []
+    const warnings: string[] = []
+    let clock = 0
+    const relay = new ObservationRelay({
+      maxPendingRecords: 4,
+      maxDeliveryRecords: 2,
+      minDeliveryIntervalMs: 1000,
+      deliver: delivery => delivered.push({ records: [...delivery.records], dropped: delivery.dropped }),
+      warn: message => warnings.push(message),
+      schedule: (flush, afterMs) => { scheduled.push({ flush, afterMs }); return () => {} },
+      now: () => clock,
+      ...overrides,
+    })
+    return {
+      relay,
+      scheduled,
+      delivered,
+      warnings,
+      advance: (ms: number) => { clock += ms },
+    }
+  }
+
+  it('admits a zero-sequence first record, then dedupes later repeats per session', () => {
+    const { relay, delivered } = makeRelay()
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('a', 1))
+    relay.flush()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.records.map(r => r.seq)).toEqual([0, 1])
+  })
+
+  it('dedupes per session, never globally', () => {
+    const { relay, delivered } = makeRelay()
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('b', 0))
+    relay.flush()
+    expect(delivered[0]!.records.map(r => String(r.sessionId))).toEqual(['a', 'b'])
+  })
+
+  it('delivers at most maxDeliveryRecords per flush and keeps the remainder for the next', () => {
+    const { relay, delivered } = makeRelay({ maxDeliveryRecords: 2 })
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('a', 1))
+    relay.push(recordFor('a', 2))
+    relay.flush()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.records).toHaveLength(2)
+    relay.flush()
+    expect(delivered).toHaveLength(2)
+    expect(delivered[1]!.records).toHaveLength(1)
+  })
+
+  it('paces the first delivery immediately and later ones by the minimum interval', () => {
+    const { relay, scheduled, delivered } = makeRelay({ maxDeliveryRecords: 1 })
+    relay.push(recordFor('a', 0))
+    expect(scheduled).toHaveLength(1)
+    expect(scheduled[0]!.afterMs).toBe(0)
+    scheduled[0]!.flush()
+    expect(delivered).toHaveLength(1)
+    relay.push(recordFor('a', 1))
+    expect(scheduled).toHaveLength(2)
+    expect(scheduled[1]!.afterMs).toBe(1000)
+  })
+
+  it('drops the oldest on overflow, warns once per episode, and folds the count into the next delivery', () => {
+    const { relay, delivered, warnings } = makeRelay({ maxPendingRecords: 2 })
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('a', 1))
+    relay.push(recordFor('a', 2))
+    relay.push(recordFor('a', 3))
+    expect(warnings).toHaveLength(1)
+    relay.flush()
+    expect(delivered[0]!.records.map(r => r.seq)).toEqual([2, 3])
+    expect(delivered[0]!.dropped).toBe(2)
+  })
+
+  it('never re-enters delivery (single flight)', () => {
+    const delivered: ObservationDelivery[] = []
+    const self: { relay?: ObservationRelay } = {}
+    const relay = new ObservationRelay({
+      maxPendingRecords: 10,
+      maxDeliveryRecords: 10,
+      minDeliveryIntervalMs: 0,
+      deliver: (delivery) => {
+        delivered.push(delivery)
+        self.relay!.flush()
+      },
+      schedule: () => () => {},
+    })
+    self.relay = relay
+    relay.push(recordFor('a', 0))
+    relay.flush()
+    expect(delivered).toHaveLength(1)
+  })
+
+  it('stops delivery and clears the queue on dispose', () => {
+    const { relay, delivered } = makeRelay()
+    relay.push(recordFor('a', 0))
+    relay.dispose()
+    relay.push(recordFor('b', 0))
+    relay.flush()
+    expect(delivered).toHaveLength(0)
+  })
+
+  it('no-ops a flush when the queue is empty', () => {
+    const { relay, delivered } = makeRelay()
+    relay.flush()
+    expect(delivered).toHaveLength(0)
+  })
+
+  it('falls back to console.warn when no warn callback is provided', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const relay = new ObservationRelay({
+      maxPendingRecords: 1,
+      maxDeliveryRecords: 1,
+      minDeliveryIntervalMs: 0,
+      deliver: () => {},
+      schedule: () => () => {},
+    })
+    relay.push(recordFor('a', 0))
+    relay.push(recordFor('a', 1))
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+})
+
 describe('buildObservationMessage', () => {
   it('stamps the dedicated supervisor-observation source', () => {
     const message = buildObservationMessage([record(1)])
     expect(message.source).toEqual({ kind: 'supervisor-observation', form: 'recall' })
     expect(contentText(message.content)).toContain('[System supervisor observation batch: 1 records]')
   })
+
+  it('folds a synthetic dropped notice into the header when records were lost', () => {
+    const message = buildObservationMessage([record(1)], 3)
+    const text = contentText(message.content)
+    expect(text).toContain('[System supervisor observation batch: 1 records, 3 dropped]')
+    expect(text).toContain('[observation overflow: 3 older records dropped since the previous batch]')
+  })
 })
 
 function record(seq: number): ObservationRecord {
-  return { sessionId: SessionId('s'), seq, observedKind: 'user', label: `[user s #${seq}]`, excerpt: `excerpt ${seq}` }
+  return recordFor('s', seq)
+}
+
+function recordFor(sessionId: string, seq: number): ObservationRecord {
+  return { sessionId: SessionId(sessionId), seq, observedKind: 'user', label: `[user ${sessionId} #${seq}]`, excerpt: `excerpt ${seq}` }
 }

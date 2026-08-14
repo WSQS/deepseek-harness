@@ -8,7 +8,7 @@
 
 该功能**默认关闭**（`enabled: false`）：关闭时插件不注入任何东西，默认模式行为与之前完全一致，因此禁用或移除它不留下任何残留。它不扩大 sandbox、approval 或文件权限策略；监督者的 turn 与其他任何会话遵守相同的权限边界。
 
-观察选择覆盖其他会话的 `user/message`（human、coordinator、subagent-report 与 subagent-settled 来源）、最终的 `assistant/message` 以及 `goal/change` 状态变更。流式 chunk、工具事件、合成 plugin 上下文、监督者自身的会话以及 Team Manager 的 `manager-observation` 镜像都被排除。记录累积进一个有界批次（`maxBatchSize` 条记录或 `maxBatchMs` 毫秒，先到者为准），作为一条消息投递，其来源是专用的 `supervisor-observation` kind——它位于选择集合之外，因此无法被回流。
+观察选择覆盖其他会话的 `user/message`（human、coordinator、subagent-report 与 subagent-settled 来源）、最终的 `assistant/message` 以及 `goal/change` 状态变更。流式 chunk、工具事件、合成 plugin 上下文、监督者自身的会话以及 Team Manager 的 `manager-observation` 镜像都被排除。记录累积进一个有界批次（`maxBatchSize` 条记录或 `maxBatchMs` 毫秒，先到者为准），随后中继按会话序列去重、约束积压（`maxPendingRecords`），并以最小节奏（`minDeliveryIntervalMs`）每条消息投递最多 `maxBatchSize` 条记录。溢出丢弃最旧记录，并把计数折叠进下一次投递，使监督者能看到观察已丢失。每条消息的来源是专用的 `supervisor-observation` kind——它位于选择集合之外，因此无法被回流。
 
 ## 模型体验
 

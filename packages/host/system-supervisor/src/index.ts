@@ -35,10 +35,13 @@ import {
   DEFAULT_MAX_BATCH_MS,
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_OBSERVATION_CHARS,
+  DEFAULT_MAX_PENDING_RECORDS,
+  DEFAULT_MIN_DELIVERY_INTERVAL_MS,
   ObservationBatcher,
+  ObservationRelay,
   observeEvent,
 } from './observation.ts'
-import type { ObservationRecord } from './observation.ts'
+import type { ObservationDelivery } from './observation.ts'
 import { registerDirectoryTool, renderDirectory, SUPERVISOR_LIST_SESSIONS_TOOL } from './directory-tool.ts'
 
 export {
@@ -47,13 +50,18 @@ export {
   DEFAULT_MAX_BATCH_MS,
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_OBSERVATION_CHARS,
+  DEFAULT_MAX_PENDING_RECORDS,
+  DEFAULT_MIN_DELIVERY_INTERVAL_MS,
   ObservationBatcher,
+  ObservationRelay,
   observeEvent,
   truncate,
 } from './observation.ts'
 export type {
   ObservationBatcherOptions,
+  ObservationDelivery,
   ObservationRecord,
+  ObservationRelayOptions,
   SupervisorObservationSource,
   SupervisorObservedKind,
 } from './observation.ts'
@@ -104,6 +112,10 @@ export interface Config {
   maxBatchMs?: number
   /** Per-observation excerpt character budget. */
   maxObservationChars?: number
+  /** Upper bound on queued, undelivered observation records before overflow. */
+  maxPendingRecords?: number
+  /** Minimum time between consecutive relay deliveries. */
+  minDeliveryIntervalMs?: number
 }
 
 /** Runtime schema for plugin configuration. */
@@ -114,6 +126,8 @@ export const Config: z<Config> = z.object({
   maxBatchSize: z.number().min(1).default(DEFAULT_MAX_BATCH_SIZE),
   maxBatchMs: z.number().min(1).default(DEFAULT_MAX_BATCH_MS),
   maxObservationChars: z.number().min(1).default(DEFAULT_MAX_OBSERVATION_CHARS),
+  maxPendingRecords: z.number().min(1).default(DEFAULT_MAX_PENDING_RECORDS),
+  minDeliveryIntervalMs: z.number().min(1).default(DEFAULT_MIN_DELIVERY_INTERVAL_MS),
 })
 
 /** Resolve the supervisor's model route: explicit config, then the default model. */
@@ -132,18 +146,28 @@ class SupervisorRuntime {
   private agent: Agent | undefined
   private handle: AgentHandle | undefined
   private readonly batcher: ObservationBatcher
+  private readonly relay: ObservationRelay
   private readonly disposeRelay: () => void
 
   constructor(
     private readonly ctx: Context,
     private readonly config: Config,
   ) {
+    this.relay = new ObservationRelay({
+      /* v8 ignore next -- schema default resolves this; the fallback is defensive */
+      maxPendingRecords: config.maxPendingRecords ?? DEFAULT_MAX_PENDING_RECORDS,
+      /* v8 ignore next -- schema default resolves this; the fallback is defensive */
+      maxDeliveryRecords: config.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
+      /* v8 ignore next -- schema default resolves this; the fallback is defensive */
+      minDeliveryIntervalMs: config.minDeliveryIntervalMs ?? DEFAULT_MIN_DELIVERY_INTERVAL_MS,
+      deliver: (delivery) => { this.deliver(delivery) },
+    })
     this.batcher = new ObservationBatcher({
       /* v8 ignore next -- schema default resolves this; the fallback is defensive */
       maxBatchSize: config.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
       /* v8 ignore next -- schema default resolves this; the fallback is defensive */
       maxBatchMs: config.maxBatchMs ?? DEFAULT_MAX_BATCH_MS,
-      deliver: (records) => { this.deliver(records) },
+      deliver: (records) => { for (const record of records) this.relay.push(record) },
     })
     // Root-scoped listener observes every live session's committed appends.
     this.disposeRelay = ctx.on('session/event', (session, event) => { this.observe(session, event) })
@@ -161,6 +185,7 @@ class SupervisorRuntime {
   dispose(): void {
     this.disposeRelay()
     this.batcher.dispose()
+    this.relay.dispose()
     this.agent = undefined
     const handle = this.handle
     this.handle = undefined
@@ -178,13 +203,13 @@ class SupervisorRuntime {
     this.batcher.push(record)
   }
 
-  private deliver(records: readonly ObservationRecord[]): void {
+  private deliver(delivery: ObservationDelivery): void {
     const agent = this.agent
-    /* v8 ignore next -- the batcher only delivers once an agent is armed */
+    /* v8 ignore next -- the relay only delivers once an agent is armed */
     if (agent === undefined) return
     // `followup` wakes the driver: only a real batch starts a turn, never
     // session creation or resume itself.
-    agent.followup(buildObservationMessage(records))
+    agent.followup(buildObservationMessage(delivery.records, delivery.dropped))
   }
 
   /** Read the Host-owned identity, minting and persisting one on first use. */
