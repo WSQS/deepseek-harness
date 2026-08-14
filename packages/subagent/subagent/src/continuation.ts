@@ -89,12 +89,48 @@ export interface SubagentSettledMessageSource {
   readonly senderSessionId: SessionId
 }
 
+/**
+ * Durable attribution for a Host supervisor's follow-up command to one live
+ * continuable child. Distinct from {@link CoordinatorMessageSource}: the
+ * supervisor is not the child's parent, so the source names the supervisor
+ * session and the Host-minted command id for audit correlation.
+ */
+export interface SupervisorCommandMessageSource {
+  readonly kind: 'supervisor'
+  /** A message another agent addressed to this one (`relay` context form). */
+  readonly form: 'relay'
+  /** Session id of the system supervisor session issuing the command. */
+  readonly senderSessionId: SessionId
+  /**
+   * Host-minted audit id for this command. Correlation only: the child inbox
+   * does not deduplicate by it, so it does not make delivery idempotent.
+   */
+  readonly commandId: string
+}
+
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     coordinator: CoordinatorMessageSource
     'subagent-report': SubagentReportMessageSource
     'subagent-settled': SubagentSettledMessageSource
+    supervisor: SupervisorCommandMessageSource
   }
+}
+
+/**
+ * Module-private nominal brand. Only {@link SubagentContinuationManager} can
+ * mint an object carrying it, so a model or ordinary Agent cannot forge a
+ * credential. Same-process trusted Host code is outside the threat boundary.
+ */
+const SUPERVISOR_AUTHORITY_BRAND = Symbol('dsh-subagent.supervisor-authority')
+
+/**
+ * Opaque supervisor-authority credential. Delivery validates exact-reference
+ * membership against the minted set, so possession of the specific reference —
+ * not any structural shape — is the capability.
+ */
+export interface SupervisorAuthority {
+  readonly [SUPERVISOR_AUTHORITY_BRAND]: true
 }
 
 /** Deployment scheduling policy for accepted child reports. */
@@ -352,6 +388,8 @@ export class SubagentContinuationManager {
   /** Materializations admitted before drain, tracked through publication or rollback. */
   private readonly materializations = new Set<Materialization>()
   private readonly locks = new ChildLock()
+  /** Minted supervisor authority credentials; exact-reference membership is the gate. */
+  private readonly supervisorAuthorities = new Set<SupervisorAuthority>()
   /** Structural Cordis owner of every Activation handle. */
   private readonly ownerCtx: Context
   /**
@@ -502,6 +540,76 @@ export class SubagentContinuationManager {
       options.signal.throwIfAborted()
       /* v8 ignore stop */
     }
+  }
+
+  /**
+   * Mint one opaque supervisor-authority credential and register it with this
+   * manager. The exact returned reference is the capability; follow-up
+   * validates reference membership, so a model or ordinary Agent cannot forge
+   * one. Same-process trusted Host code is outside the threat boundary.
+   * @returns the minted authority.
+   */
+  mintSupervisorAuthority(): SupervisorAuthority {
+    const authority: SupervisorAuthority = { [SUPERVISOR_AUTHORITY_BRAND]: true }
+    this.supervisorAuthorities.add(authority)
+    return authority
+  }
+
+  /**
+   * Deliver one later message to a known live continuable child under a minted
+   * supervisor authority. Unlike {@link followup}, the caller is not the
+   * child's direct parent: lineage authorization, ownership acquisition, and
+   * the settlement `announced` flag are all deliberately skipped, so the
+   * child's settlement still resolves to its durable parent. Only a resident,
+   * non-closing Activation is addressable — an absent or cold child fails
+   * closed rather than cold-resuming.
+   * @param authority - the exact minted authority credential.
+   * @param childId - the durable child session id.
+   * @param content - the user-role content to deliver.
+   * @param options - the message source fields and caller cancellation.
+   * @returns the accepted message's inbox id.
+   * @throws when the authority was not minted here, the target is not a live
+   *   continuable child, or the message was not admitted.
+   */
+  async followupSupervisor(
+    authority: SupervisorAuthority,
+    childId: SessionId,
+    content: ContentBlock[],
+    options: SubagentFollowupOptions,
+  ): Promise<MessageId> {
+    if (!this.supervisorAuthorities.has(authority)) {
+      throw new SubagentError(
+        `supervisor follow-up to "${childId}" requires a minted supervisor authority`,
+        'UNAUTHORIZED',
+      )
+    }
+    if (this.draining) {
+      throw new SubagentError(
+        'continuable subagents are draining; the operation was not admitted',
+        'DRAINING',
+      )
+    }
+    // oxlint-disable-next-line typescript/require-await -- admission is synchronous inside the child lock, so there is nothing to await
+    return this.locks.run(childId, async () => {
+      options.signal.throwIfAborted()
+      const activation = this.activations.get(childId)
+      if (activation === undefined) {
+        throw new SubagentError(
+          `subagent "${childId}" is not a live continuable child`,
+          'NOT_A_LIVE_CONTINUABLE',
+        )
+      }
+      if (activation.disposal !== undefined) {
+        throw new SubagentError(
+          `subagent "${childId}" activation is being disposed; the message was not accepted`,
+          'ACTIVATION_CLOSING',
+        )
+      }
+      const message = createUserMessage({ content, source: options.source })
+      return this.admitWaking(activation, message.id, () => {
+        activation.handle.agent.followup(message)
+      })
+    })
   }
 
   /**

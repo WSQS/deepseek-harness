@@ -60,6 +60,7 @@ import type {
   SubagentFollowupOptions,
   SubagentInterruptAuthority,
   SubagentReportOptions,
+  SupervisorAuthority,
 } from './continuation.ts'
 import { installManagerModeRelay } from './manager-mode.ts'
 import SubagentActivationSetupRegistry from './activation-setup-registry.ts'
@@ -126,6 +127,8 @@ export type {
   SubagentReportMessageSource,
   SubagentReportOptions,
   SubagentSettledMessageSource,
+  SupervisorAuthority,
+  SupervisorCommandMessageSource,
 } from './continuation.ts'
 export type { ContinuableSetupContribution } from './activation-setup-registry.ts'
 export type { SubagentDescendantListEntry, SubagentListEntry } from './list-children.ts'
@@ -242,6 +245,42 @@ export class SubagentRuntime extends Service {
     options: SubagentFollowupOptions,
   ): Promise<MessageId> {
     return this.requireContinuations().followup(parent, childId, content, options)
+  }
+
+  /**
+   * Mint one opaque supervisor-authority credential for this runtime's
+   * continuation manager. The Host holds the exact returned reference and
+   * presents it to {@link followupSupervisor}; the model and ordinary Agents
+   * cannot forge it. Same-process trusted Host code is outside the threat
+   * boundary.
+   * @returns the minted authority.
+   * @throws when continuation services are unavailable.
+   */
+  mintSupervisorAuthority(): SupervisorAuthority {
+    return this.requireContinuations().mintSupervisorAuthority()
+  }
+
+  /**
+   * Deliver one later message to a live continuable child under a minted
+   * supervisor authority, without becoming that child's direct parent. Only a
+   * resident, non-closing Activation is addressable; an absent or cold child
+   * is rejected rather than cold-resumed, and settlement still resolves to the
+   * child's durable parent.
+   * @param authority - the exact minted authority credential.
+   * @param childId - the durable child session id.
+   * @param content - the user-role content to deliver.
+   * @param options - the message source fields and caller cancellation.
+   * @returns the accepted message's inbox id.
+   * @throws when the authority was not minted here, the target is not a live
+   *   continuable child, or the message was not admitted.
+   */
+  async followupSupervisor(
+    authority: SupervisorAuthority,
+    childId: SessionId,
+    content: ContentBlock[],
+    options: SubagentFollowupOptions,
+  ): Promise<MessageId> {
+    return this.requireContinuations().followupSupervisor(authority, childId, content, options)
   }
 
   /**
