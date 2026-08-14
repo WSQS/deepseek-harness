@@ -10,6 +10,7 @@ import {
   sessionCreateValueSchema, sessionEventSchema, sessionHistoryRequestSchema, sessionHistoryValueSchema,
   sessionIdSchema, sessionListRequestSchema, sessionListValueSchema, sessionModelsRequestSchema,
   sessionModelsValueSchema, sessionPromptRequestSchema, sessionPromptValueSchema,
+  sessionRefreshTitleRequestSchema, sessionRefreshTitleValueSchema,
   sessionSearchRequestSchema, sessionSearchValueSchema, sessionSelectModelRequestSchema,
   sessionSelectModelValueSchema, sessionSummarySchema,
   sessionUpdateQueueRequestSchema, sessionUpdateQueueValueSchema,
@@ -196,6 +197,10 @@ describe('sessions domain schemas', () => {
     expect(sessionCreateRequestSchema.parse({ workspaceId: 'w1', sessionId: 's1' }).sessionId).toBe('s1')
     expect(() => sessionCreateRequestSchema.parse({ workspaceId: 'w1', cwd: '/w' })).toThrow(/not both/)
     expect(sessionCreateValueSchema.parse({ sessionId: 's1' }).sessionId).toBe('s1')
+    expect(sessionRefreshTitleRequestSchema.parse({ sessionId: 's1' }).sessionId).toBe('s1')
+    expect(sessionRefreshTitleValueSchema.parse({ title: 'fresh', seq: 7 })).toEqual({ title: 'fresh', seq: 7 })
+    expect(sessionRefreshTitleValueSchema.parse({ title: null, seq: null })).toEqual({ title: null, seq: null })
+    expect(() => sessionRefreshTitleValueSchema.parse({ title: 'fresh', seq: null })).toThrow()
     expect(sessionHistoryRequestSchema.parse({ sessionId: 's1', beforeSeq: 3, maxMessages: 5 }).beforeSeq).toBe(3)
     expect(() => sessionHistoryRequestSchema.parse({ sessionId: 's1', maxMessages: 0 })).toThrow()
     expect(sessionHistoryValueSchema.parse({

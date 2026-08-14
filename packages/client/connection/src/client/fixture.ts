@@ -2308,6 +2308,24 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
         const appended = logOf(sessionId).at(-1) as SessionEvent
         return ok(request, { title: normalized, seq: appended.seq })
       },
+      refreshTitle: (request, signal) => {
+        const missing = requireSession(request)
+        if (missing !== undefined) return missing
+        signal.throwIfAborted()
+        const { sessionId } = request.payload
+        const messageSeqs = logOf(sessionId)
+          .filter(event => event.type === 'user/message'
+            && event.data.content.some(block => block.type === 'text' && block.text.trim() !== ''))
+          .map(event => event.seq)
+        if (messageSeqs.length === 0) return ok(request, { title: null, seq: null })
+        const title = 'Fixture regenerated title'
+        append(sessionId, {
+          type: 'session/title',
+          data: { title, messageSeqs, source: { kind: 'provider', provider: 'fixture' } },
+        })
+        const appended = logOf(sessionId).at(-1) as SessionEvent
+        return ok(request, { title, seq: appended.seq })
+      },
       fork: (request) => {
         const { sessionId, atSeq } = request.payload
         const source = summaryOf(sessionId)
@@ -3084,6 +3102,7 @@ export class FixtureApiClient extends AbstractApiClient {
       case 'session.models': return this.api.sessions.models(request)
       case 'session.selectModel': return this.api.sessions.selectModel(request)
       case 'session.rename': return this.api.sessions.rename(request)
+      case 'session.refreshTitle': return this.api.sessions.refreshTitle(request, signal)
       case 'session.fork': return this.api.sessions.fork(request)
       case 'session.prompt': return this.api.sessions.prompt(request)
       case 'session.attachment': return this.api.sessions.attachment(request)

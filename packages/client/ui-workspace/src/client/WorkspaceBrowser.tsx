@@ -748,6 +748,7 @@ export function WorkspaceBrowser({
   startSession,
   open,
   renameSession,
+  refreshSessionTitle,
   forkSession,
   renameWorkspace,
   deleteWorkspace,
@@ -901,11 +902,23 @@ export function WorkspaceBrowser({
   const [sessionRenameTarget, setSessionRenameTarget] = useState<{ sessionId: SessionNode['id']; currentTitle: string } | null>(null)
   const [sessionRenameDraft, setSessionRenameDraft] = useState('')
   const [sessionRenaming, setSessionRenaming] = useState(false)
+  const [sessionRefreshing, setSessionRefreshing] = useState(false)
   const [sessionRenameError, setSessionRenameError] = useState<string | null>(null)
+  const sessionRefreshController = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    const controller = sessionRefreshController.current
+    sessionRefreshController.current = null
+    controller?.abort()
+  }, [])
   const sessionRenameTrimmed = sessionRenameDraft.trim()
-  const sessionRenameBlocked = sessionRenaming || sessionRenameTrimmed === '' || sessionRenameTarget === null
+  const sessionTitleBusy = sessionRenaming || sessionRefreshing
+  const sessionRenameBlocked = sessionTitleBusy || sessionRenameTrimmed === '' || sessionRenameTarget === null
   const closeSessionRename = () => {
     if (sessionRenaming) return
+    const controller = sessionRefreshController.current
+    sessionRefreshController.current = null
+    controller?.abort()
+    setSessionRefreshing(false)
     setSessionRenameTarget(null)
     setSessionRenameError(null)
   }
@@ -918,6 +931,29 @@ export function WorkspaceBrowser({
       setSessionRenameTarget(null)
     }).catch((reason: unknown) => {
       setSessionRenaming(false)
+      setSessionRenameError(reason instanceof Error ? reason.message : String(reason))
+    })
+  }
+  const regenerateSessionTitle = () => {
+    if (sessionTitleBusy || sessionRenameTarget === null) return
+    const controller = new AbortController()
+    sessionRefreshController.current = controller
+    setSessionRefreshing(true)
+    setSessionRenameError(null)
+    refreshSessionTitle(sessionRenameTarget.sessionId, controller.signal).then((title) => {
+      if (sessionRefreshController.current !== controller) return
+      sessionRefreshController.current = null
+      setSessionRefreshing(false)
+      if (title === null) {
+        setSessionRenameError(t('rename.session.unavailable'))
+        return
+      }
+      setSessionRenameDraft(title)
+      setSessionRenameTarget(null)
+    }).catch((reason: unknown) => {
+      if (sessionRefreshController.current !== controller) return
+      sessionRefreshController.current = null
+      setSessionRefreshing(false)
       setSessionRenameError(reason instanceof Error ? reason.message : String(reason))
     })
   }
@@ -1209,6 +1245,9 @@ export function WorkspaceBrowser({
         footer={(
           <>
             <Button variant="outline" disabled={sessionRenaming} onClick={closeSessionRename}>{t('cancel')}</Button>
+            <Button variant="outline" disabled={sessionTitleBusy} onClick={regenerateSessionTitle}>
+              {t(sessionRefreshing ? 'rename.session.regenerating' : 'rename.session.regenerate')}
+            </Button>
             <Button variant="primary" disabled={sessionRenameBlocked} onClick={confirmSessionRename}>{t('rename')}</Button>
           </>
         )}
@@ -1218,7 +1257,7 @@ export function WorkspaceBrowser({
           value={sessionRenameDraft}
           aria-label={t('field.sessionName')}
           autoFocus
-          disabled={sessionRenaming}
+          disabled={sessionTitleBusy}
           onFocus={(e) => { e.target.select() }}
           onChange={(e) => { setSessionRenameDraft(e.target.value); setSessionRenameError(null) }}
           onCompositionStart={() => { composingRef.current = true }}

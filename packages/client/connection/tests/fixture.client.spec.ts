@@ -654,6 +654,55 @@ describe('createFixtureApi', () => {
     expect(titleFrames[0]).toMatchObject({ seq: acceptedSeq })
   })
 
+  it('session.refreshTitle covers not-found, unavailable input, and the accepted append + title frame', async () => {
+    const api = createFixtureApi()
+    const missing = await api.sessions.refreshTitle(
+      req({ sessionId: sid('fx-void') }),
+      new AbortController().signal,
+    )
+    expect(missing.result).toMatchObject({ ok: false, error: { code: 'session-not-found' } })
+
+    const empty = createFixtureApi({ empty: true })
+    const created = await empty.sessions.create(req({ sessionId: sid('fx-empty') }))
+    if (!created.result.ok) throw new Error('fixture session create failed')
+    const unavailable = await empty.sessions.refreshTitle(
+      req({ sessionId: sid('fx-empty') }),
+      new AbortController().signal,
+    )
+    expect(unavailable.result).toEqual({ ok: true, value: { title: null, seq: null } })
+
+    const abort = new AbortController()
+    const framesPromise = (async () => {
+      const frames: MuxFrame[] = []
+      for await (const envelope of api.events.mux(req({}), abort.signal)) {
+        frames.push(envelope.payload)
+        if (frames.some(frame => frame.type === 'session/projection'
+          && frame.key === 'title'
+          && frame.value === 'Fixture regenerated title')) abort.abort()
+      }
+      return frames
+    })()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const refreshed = await api.sessions.refreshTitle(
+      req({ sessionId: sid('fx-alpha') }),
+      new AbortController().signal,
+    )
+    if (!refreshed.result.ok || refreshed.result.value.title === null) {
+      throw new Error('fixture title refresh failed')
+    }
+    const acceptedSeq = refreshed.result.value.seq
+    const history = await api.sessions.history(req({ sessionId: sid('fx-alpha'), maxMessages: 100 }))
+    if (!history.result.ok) throw new Error('history failed')
+    expect(history.result.value.events.find(entry => entry.event.seq === acceptedSeq)?.event).toMatchObject({
+      type: 'session/title',
+      data: { title: 'Fixture regenerated title', source: { kind: 'provider', provider: 'fixture' } },
+    })
+    const frames = await framesPromise
+    expect(frames.filter(frame => frame.type === 'session/projection'
+      && frame.key === 'title'
+      && frame.value === 'Fixture regenerated title')).toHaveLength(1)
+  })
+
   it('workspace.insertSessionBefore moves, appends, no-ops, and rejects invalid ids', async () => {
     const api = createFixtureApi()
     const wsid = 'fx-ws-fixture' as WorkspaceId
@@ -997,6 +1046,25 @@ describe('FixtureApiClient (protocol-level fake carrier)', () => {
     const request = tapped.find(m => m.type === 'client-request')
     const reply = tapped.find(m => m.type === 'server-response')
     expect(request?.rpcId).toBe(reply?.rpcId) // echo discipline holds through the fake carrier
+  })
+
+  it('does not append a fixture title when refresh is already aborted', async () => {
+    const client = new FixtureApiClient()
+    const historyBefore = await client.sessions.history({ sessionId: sid('fx-alpha'), maxMessages: 100 })
+    if (!historyBefore.result.ok) throw new Error('history failed')
+    const titleCountBefore = historyBefore.result.value.events
+      .filter(entry => (entry.event as { type: string }).type === 'session/title').length
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(client.sessions.refreshTitle(
+      { sessionId: sid('fx-alpha') },
+      controller.signal,
+    )).rejects.toMatchObject({ name: 'AbortError' })
+    const historyAfter = await client.sessions.history({ sessionId: sid('fx-alpha'), maxMessages: 100 })
+    if (!historyAfter.result.ok) throw new Error('history failed')
+    expect(historyAfter.result.value.events
+      .filter(entry => (entry.event as { type: string }).type === 'session/title')).toHaveLength(titleCountBefore)
   })
 
   it('covers the whole unary dispatch table', async () => {

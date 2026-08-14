@@ -36,9 +36,11 @@ Model providers require explicit word, CJK-character, input-byte, output-token, 
 
 Automatic provider failures are nonfatal warnings and retain the latest title. Explicit refresh failures reject to the caller. Output must be non-empty text with unique ordered seqs drawn from the fixed request; the service normalizes and byte-limits it before log acceptance.
 
-### Explicit rename
+### Explicit title operations
 
-`rename(session, title)` accepts a user title synchronously: it normalizes the text under the accepted-title byte limit, supersedes in-flight automatic work, and appends a `session/title` event with the third source kind, `user`. A user-sourced latest title pins the session: `onUserMessage` schedules no automatic revision while it stands, under either cadence. An explicit `refresh()` remains the deliberate unpin — it appends a provider or fallback event over the pinned one whenever a replacement title is derivable (an underivable fallback, e.g. under a tiny byte cap, leaves the pin standing). The Web host exposes this as the `session.rename` unary method (resuming cold sessions first) and returns the normalized title plus its event seq so the client settles its `title` projection cell before the push frame arrives.
+`rename(session, title)` accepts a user title synchronously: it normalizes the text under the accepted-title byte limit, supersedes in-flight automatic work, and appends a `session/title` event with the third source kind, `user`. A user-sourced latest title pins the session: `onUserMessage` schedules no automatic revision while it stands, under either cadence. An explicit `refresh()` remains the deliberate unpin — it appends a provider or fallback event over the pinned one whenever a replacement title is derivable (an underivable fallback, e.g. under a tiny byte cap, leaves the pin standing).
+
+The Web host exposes rename as `session.rename` (resuming cold sessions first) and returns the normalized title plus its event seq so the client settles its `title` projection cell before the push frame arrives. It exposes the deliberate unpin and retry as cancellable `session.refreshTitle`, which returns an accepted provider or fallback revision as `{title, seq}` and returns `{title: null, seq: null}` when no eligible human text can produce one. The client runtime applies only the accepted pair through the same higher-seq-wins projection store. The Session title dialog offers **Regenerate title** beside manual rename, keeps failures visible for retry, and aborts in-flight regeneration when it closes.
 
 ### Forks and consumers
 
@@ -54,6 +56,7 @@ A fork inherits seed title events unchanged, like the rest of its source log —
 - **Permit multiple registered providers and resolve precedence after completion** — rejected because completion order is not product precedence and would make retries, HMR, and the recorded provider nondeterministic. A deployment that needs a composite policy can register one provider that owns that policy.
 - **Silently truncate oversized auxiliary input** — rejected because the provider result would cite source-message seqs whose complete text it did not receive. Keeping the prior title and warning preserves the exact input record.
 - **Index titles in `listSessions()` immediately** — rejected because the existing lightweight metadata list would need per-backend derived-index synchronization. Exact `readTitle()` establishes the read contract without precommitting search or indexing policy.
+- **Automatically retitle the default Web session after every prompt** — rejected because it makes auxiliary cost and visible label churn implicit, while complicating the user's pinned-title expectation. The all-messages provider remains an explicit composition choice; the Web action makes retry and unpinning deliberate before any topic-drift heuristic is introduced.
 - **Keep the Web host fallback-only** — rejected because the UI would expose durable titles but never improve them beyond the first-prompt prefix. The first-prompt provider keeps its latency off the main response path while making model summaries the default Web outcome.
 
 ## Consequences
@@ -61,6 +64,7 @@ A fork inherits seed title events unchanged, like the rest of its source log —
 - Titles survive JSONL and SQLite persistence, replay, and fork inheritance without a separate mutable record.
 - Web title delivery stays incremental and log-backed without a title index or persisted-list scan; cold list rows improve after attach.
 - A fallback appears immediately. Each fresh Web session adds one first-prompt auxiliary call; other compositions choose whether better titles justify model cost and whether later prompts should retitle a session.
+- Web users can explicitly retry or unpin a title without changing the default generation cadence. An accepted refresh may add one auxiliary call and one title revision; a null result keeps the current title, and closing the dialog cancels unfinished work.
 - Auxiliary request records and late accepted titles consume event seqs without consuming turn numbers, so persistence exposes both attempted dispatches and accepted updates even though model history and KV-cache identity do not change.
 - One provider and monotonic per-session revisions make disposal, supersession, and stale-result rejection explicit, at the cost of leaving multi-strategy precedence to a composite provider.
 - Deletion (unpinning without an explicit refresh), search, and list indexing remain outside the capability.

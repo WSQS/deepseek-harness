@@ -145,6 +145,10 @@ interface SessionTitleProvider {
 }
 ```
 
+## Web 显式操作
+
+`session.rename` 会钉住一条经过规范化、来源为用户的标题。`session.refreshTitle` 是可取消的显式解钉与重试操作：Host 解析实时或冷态 Session，把请求信号传给 `SessionTitleService.refresh()`，并以 `{title, seq}` 返回已接受的修订；没有合格真人文本可生成修订时则返回 `{title: null, seq: null}`。浏览器只会把已接受的修订应用到实时 `session/projection` 帧共用的 seq 高者胜投影仓；null 结果保持当前标题不变。Session 标题对话框同时暴露这两项操作，并在关闭时中止刷新。
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>

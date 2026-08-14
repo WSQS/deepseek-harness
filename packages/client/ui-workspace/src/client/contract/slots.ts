@@ -110,6 +110,11 @@ export type WorkspaceBrowserInjected = DirectoryPickingInjected & {
   searchResultLimit: number
   /** Rename a Session (explicit user title; resolves on host acceptance). */
   renameSession: (sessionId: SessionId, title: string) => Promise<void>
+  /**
+   * Explicitly refresh a Session title through the Host provider.
+   * @returns the accepted title, or null when no eligible human text exists.
+   */
+  refreshSessionTitle: (sessionId: SessionId, signal?: AbortSignal) => Promise<string | null>
   /** Fork a Session at its last completed turn and open the child. */
   forkSession: (sessionId: SessionId) => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */

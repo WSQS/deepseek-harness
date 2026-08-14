@@ -75,12 +75,20 @@ export function apply(ctx: ClientContext): void {
     searchSessions,
     searchResultLimit: ctx.sessions.searchResultLimit,
     renameSession: async (sessionId, title) => {
-      // Row → session-face hop: rename is a per-session verb (ISession), not
-      // a list-service verb; the binding resolves any listed session.
+      // Row → session-face hop: title operations are per-session verbs
+      // (ISession), not list-service verbs; the binding resolves any listed
+      // session.
       const session = ctx.sessions.binding(sessionId)?.session
       if (session === undefined) throw new Error(`unknown session "${sessionId}"`)
       const result = await session.rename(title)
       if (!result.ok) throw new Error(result.error.message)
+    },
+    refreshSessionTitle: async (sessionId, signal) => {
+      const session = ctx.sessions.binding(sessionId)?.session
+      if (session === undefined) throw new Error(`unknown session "${sessionId}"`)
+      const result = await session.refreshTitle(signal)
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value.title
     },
     forkSession: (sessionId) => {
       ctx.sessions.fork({ sessionId, increaseTitle: true })

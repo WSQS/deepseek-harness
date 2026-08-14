@@ -313,6 +313,22 @@ export interface SessionsApi {
   Promise<RpcResponse<{ title: string; seq: number }>>
 
   /**
+   * Explicitly refreshes the durable session title through the composed title
+   * provider. An accepted revision deliberately unpins a user title; when no
+   * eligible human text can produce one, the pin remains and the null pair
+   * returns. The accepted title and event seq let the caller settle its
+   * projection cell ahead of the push frame.
+   * Session-backed subagents reject with `agent-busy`.
+   */
+  refreshTitle(
+    request: RpcRequest<{ sessionId: SessionId }>,
+    signal: AbortSignal,
+  ): Promise<RpcResponse<
+    | { title: string; seq: number }
+    | { title: null; seq: null }
+  >>
+
+  /**
    * Sends a message. content is core's ContentBlock[] verbatim; mode maps 1:1 — queue→send, steer→steer.
    * A prompt whose content is exactly one text block starting with '/' is a slash command: the host
    * executes it through the command registry (mode-agnostic) and it is never sent to the model. A

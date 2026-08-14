@@ -121,11 +121,25 @@ export const sessionRenameRequestSchema = z.object({
   title: z.string(),
 }) satisfies z.ZodType<Wire<RequestPayload<'session.rename'>>>
 
-/** session.rename response value (the normalized accepted title and its event seq). */
-export const sessionRenameValueSchema = z.object({
+/** One accepted title revision on the wire. */
+const sessionTitleRevisionSchema = z.object({
   title: z.string().min(1),
   seq: z.number().int().nonnegative(),
-}) satisfies z.ZodType<Wire<ResponseValue<'session.rename'>>>
+})
+
+/** session.rename response value (the normalized accepted title and its event seq). */
+export const sessionRenameValueSchema = sessionTitleRevisionSchema satisfies z.ZodType<Wire<ResponseValue<'session.rename'>>>
+
+/** session.refreshTitle request payload. */
+export const sessionRefreshTitleRequestSchema = z.object({
+  sessionId: sessionIdSchema,
+}) satisfies z.ZodType<Wire<RequestPayload<'session.refreshTitle'>>>
+
+/** session.refreshTitle response value: accepted revision, or no eligible title input. */
+export const sessionRefreshTitleValueSchema = z.union([
+  sessionTitleRevisionSchema,
+  z.object({ title: z.null(), seq: z.null() }),
+]) satisfies z.ZodType<Wire<ResponseValue<'session.refreshTitle'>>>
 
 /** session.fork request payload (atSeq anchors the completed-turn cut). */
 export const sessionForkRequestSchema = z.object({

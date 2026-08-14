@@ -145,6 +145,10 @@ interface SessionTitleProvider {
 }
 ```
 
+## Explicit Web operations
+
+`session.rename` pins a normalized user-sourced title. `session.refreshTitle` is the cancellable deliberate unpin and retry operation: the Host resolves the live or cold Session, forwards the request signal to `SessionTitleService.refresh()`, and returns either the accepted revision as `{title, seq}` or `{title: null, seq: null}` when no eligible human text can produce one. The browser applies only an accepted revision to the same higher-seq-wins projection store used by live `session/projection` frames; the null result leaves the current title unchanged. The Session title dialog exposes both operations and aborts refresh when it closes.
+
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>

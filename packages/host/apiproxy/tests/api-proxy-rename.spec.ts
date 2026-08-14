@@ -13,7 +13,7 @@ import SessionStore from '@deepseek-ai/dsh-session'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentHandle, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionTitleService from '@deepseek-ai/dsh-session-title'
+import SessionTitleService, { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { RpcRequest } from '@deepseek-ai/dsh-host-apiproxy/api/rpc'
@@ -124,6 +124,85 @@ describe('sessions.rename', () => {
     if (!response.result.ok) {
       expect(response.result.error.code).toBe('internal')
       expect(response.result.error.message).toMatch(/mounts no session-title service/)
+    }
+  })
+})
+
+describe('sessions.refreshTitle', () => {
+  it('runs the provider with the request signal, appends its revision, and echoes title plus seq', async () => {
+    const ctx = await composed()
+    const source = liveAgent(ctx, 'session-refresh-title', 2)
+    const controller = new AbortController()
+    let providerSignal: AbortSignal | undefined
+    ctx.sessionTitle.register({
+      id: SessionTitleProviderId('test-refresh'),
+      automatic: 'first-prompt',
+      generate: (providerRequest) => {
+        providerSignal = providerRequest.signal
+        return Promise.resolve({
+          title: 'refreshed name',
+          messageSeqs: providerRequest.messages.map(message => message.seq),
+        })
+      },
+    })
+
+    const response = await api(ctx).sessions.refreshTitle(
+      request({ sessionId: source.id }),
+      controller.signal,
+    )
+    expect(providerSignal?.aborted).toBe(false)
+    controller.abort()
+    expect(providerSignal?.aborted).toBe(true)
+    expect(response.result.ok).toBe(true)
+    if (!response.result.ok) return
+    expect(response.result.value.title).toBe('refreshed name')
+    const event = source.events.findLast(item => item.type === 'session/title')
+    expect(event?.seq).toBe(response.result.value.seq)
+    expect(event?.data).toMatchObject({
+      title: 'refreshed name',
+      source: { kind: 'provider', provider: 'test-refresh' },
+    })
+  })
+
+  it('returns the null pair when no eligible human text exists', async () => {
+    const ctx = await composed()
+    const source = liveAgent(ctx, 'session-refresh-empty', 0)
+
+    const response = await api(ctx).sessions.refreshTitle(
+      request({ sessionId: source.id }),
+      new AbortController().signal,
+    )
+    expect(response.result).toEqual({ ok: true, value: { title: null, seq: null } })
+  })
+
+  it('maps provider failure and a missing title service to internal errors', async () => {
+    const failing = await composed()
+    const source = liveAgent(failing, 'session-refresh-failure', 1)
+    failing.sessionTitle.register({
+      id: SessionTitleProviderId('test-failure'),
+      automatic: 'first-prompt',
+      generate: () => Promise.reject(new Error('title backend failed')),
+    })
+    const rejected = await api(failing).sessions.refreshTitle(
+      request({ sessionId: source.id }),
+      new AbortController().signal,
+    )
+    expect(rejected.result.ok).toBe(false)
+    if (!rejected.result.ok) {
+      expect(rejected.result.error.code).toBe('internal')
+      expect(rejected.result.error.message).toContain('title backend failed')
+    }
+
+    const missing = await composed(false)
+    const untitled = liveAgent(missing, 'session-refresh-no-service', 1)
+    const unavailable = await api(missing).sessions.refreshTitle(
+      request({ sessionId: untitled.id }),
+      new AbortController().signal,
+    )
+    expect(unavailable.result.ok).toBe(false)
+    if (!unavailable.result.ok) {
+      expect(unavailable.result.error.code).toBe('internal')
+      expect(unavailable.result.error.message).toContain('mounts no session-title service')
     }
   })
 })

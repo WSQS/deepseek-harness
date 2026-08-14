@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-web-react'
 import type {
   SessionId, SessionListState, SessionSummary, WorkspaceId, WorkspaceListState, WorkspaceView,
@@ -72,6 +72,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     searchSessions: vi.fn(async () => ({ items: [], hasMore: false })),
     searchResultLimit: 20,
     renameSession: vi.fn(async () => {}),
+    refreshSessionTitle: vi.fn(async () => 'Regenerated title'),
     forkSession: vi.fn(),
     renameWorkspace: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
@@ -92,6 +93,15 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
 function rerender(b: ReturnType<typeof mount>, overrides: Partial<WorkspaceBrowserProps>) {
   Object.assign(b.props, overrides)
   b.view.rerender(<WorkspaceBrowser {...b.props} />)
+}
+
+/** Open one non-blank session row's title dialog through its real menu gesture. */
+function openSessionTitleDialog(title: string): HTMLElement {
+  const row = screen.getByText(title).closest('[role="treeitem"]')
+  if (row === null) throw new Error(`missing session row for ${title}`)
+  fireEvent.click(within(row as HTMLElement).getByLabelText(`会话“${title}”的操作`))
+  fireEvent.click(screen.getByRole('menuitem', { name: '重命名' }))
+  return screen.getByRole('dialog', { name: '重命名会话' })
 }
 
 describe('WorkspaceBrowser', () => {
@@ -979,6 +989,85 @@ describe('WorkspaceBrowser', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('regenerates a session title from its title dialog and can cancel a later refresh', async () => {
+    let resolveRefresh!: (title: string | null) => void
+    let refreshSignal: AbortSignal | undefined
+    const refreshSessionTitle = vi.fn((_sessionId: SessionId, signal?: AbortSignal) => {
+      refreshSignal = signal
+      return new Promise<string | null>((resolve) => { resolveRefresh = resolve })
+    })
+    mount({
+      useSessions: hook(sessionState([
+        summary('one', 1, { title: '旧标题', displayTitle: '旧标题' }),
+      ], { current: sid('one') })),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['one'])])),
+      refreshSessionTitle,
+    })
+
+    let dialog = openSessionTitleDialog('旧标题')
+    const regenerate = within(dialog).getByRole('button', { name: '重新生成标题' })
+    fireEvent.click(regenerate)
+    expect(refreshSessionTitle).toHaveBeenCalledWith(sid('one'), expect.any(AbortSignal))
+    expect(refreshSignal?.aborted).toBe(false)
+    expect(within(dialog).getByRole('button', { name: '正在生成标题…' })).toBeTruthy()
+    expect(within(dialog).getByLabelText<HTMLInputElement>('会话名称').disabled).toBe(true)
+    await act(async () => { resolveRefresh('模型生成标题') })
+    expect(screen.queryByRole('dialog', { name: '重命名会话' })).toBeNull()
+
+    dialog = openSessionTitleDialog('旧标题')
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新生成标题' }))
+    const cancelledSignal = refreshSignal
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    expect(cancelledSignal?.aborted).toBe(true)
+    expect(screen.queryByRole('dialog', { name: '重命名会话' })).toBeNull()
+    await act(async () => { resolveRefresh('迟到标题') })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the session title dialog open for provider errors and unavailable input', async () => {
+    const refreshSessionTitle = vi.fn<WorkspaceBrowserProps['refreshSessionTitle']>()
+      .mockRejectedValueOnce(new Error('provider failed'))
+      .mockRejectedValueOnce('provider denied')
+      .mockResolvedValueOnce(null)
+    mount({
+      useSessions: hook(sessionState([
+        summary('one', 1, { title: '旧标题', displayTitle: '旧标题' }),
+      ], { current: sid('one') })),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['one'])])),
+      refreshSessionTitle,
+    })
+
+    const dialog = openSessionTitleDialog('旧标题')
+    const regenerate = () => fireEvent.click(within(dialog).getByRole('button', { name: '重新生成标题' }))
+    regenerate()
+    await waitFor(() => { expect(within(dialog).getByRole('alert').textContent).toBe('provider failed') })
+    regenerate()
+    await waitFor(() => { expect(within(dialog).getByRole('alert').textContent).toBe('provider denied') })
+    regenerate()
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert').textContent).toBe('没有可用于生成标题的会话文本。')
+    })
+  })
+
+  it('drops an abort rejection after the session title dialog closes', async () => {
+    const refreshSessionTitle = vi.fn((_sessionId: SessionId, signal?: AbortSignal) => new Promise<string | null>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => { reject(new Error('aborted')) }, { once: true })
+    }))
+    mount({
+      useSessions: hook(sessionState([
+        summary('one', 1, { title: '旧标题', displayTitle: '旧标题' }),
+      ], { current: sid('one') })),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['one'])])),
+      refreshSessionTitle,
+    })
+
+    const dialog = openSessionTitleDialog('旧标题')
+    fireEvent.click(within(dialog).getByRole('button', { name: '重新生成标题' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('renames a workspace through the row menu dialog', async () => {

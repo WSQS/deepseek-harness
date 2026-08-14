@@ -1,0 +1,4 @@
+dialog-actions=Cancel | Regenerate title | Rename
+document=Fixture regenerated title — DeepSeek Harness
+row=Fixture regenerated title
+hierarchy=Fixture regenerated title

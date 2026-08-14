@@ -349,6 +349,28 @@ export class Session implements SessionFace {
   }
 
   /**
+   * Refresh title: contract session.refreshTitle 1:1. An accepted revision
+   * settles the same projection cell as rename; the null pair leaves the
+   * existing value untouched while the mux replay remains higher-seq-wins.
+   * @param signal - optional cancellation for the auxiliary title request.
+   * @returns the refresh result.
+   */
+  async refreshTitle(signal?: AbortSignal): Promise<RpcResult<
+    | { title: string; seq: number }
+    | { title: null; seq: null }
+  >> {
+    try {
+      const { result } = await this.api.sessions.refreshTitle({ sessionId: this.sessionId }, signal)
+      if (result.ok && result.value.title !== null) {
+        this.projections.apply('title', result.value.title, result.value.seq)
+      }
+      return result
+    } catch (error) {
+      return transportError(error)
+    }
+  }
+
+  /**
    * Execute one slash-command line against this session's agent — pure
    * admission semantics (the host executor durably logs the lifecycle;
    * outcomes render as flow nodes, never as a response echo).

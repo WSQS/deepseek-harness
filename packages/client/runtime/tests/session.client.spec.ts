@@ -604,6 +604,48 @@ describe('rename', () => {
   })
 })
 
+describe('title refresh', () => {
+  it('forwards cancellation and settles only an accepted title revision', async () => {
+    const { api, session } = makeSession()
+    const controller = new AbortController()
+    session.projections.apply('title', '旧名', 3)
+    api.onRefreshTitle = () => Promise.resolve(ok({ title: '新标题', seq: 7 }))
+
+    const refreshed = await session.refreshTitle(controller.signal)
+    expect(refreshed).toMatchObject({ ok: true, value: { title: '新标题', seq: 7 } })
+    expect(api.callsOf('session.refreshTitle')).toEqual([{ sessionId: SID }])
+    expect(api.lastRefreshTitleSignal).toBe(controller.signal)
+    expect(session.projections.faceOf('title').getSnapshot()).toBe('新标题')
+
+    api.onRefreshTitle = () => Promise.resolve(ok({ title: null, seq: null }))
+    const unavailable = await session.refreshTitle()
+    expect(unavailable).toEqual({ ok: true, value: { title: null, seq: null } })
+    expect(session.projections.faceOf('title').getSnapshot()).toBe('新标题')
+  })
+
+  it('does not let a stale refresh response overwrite a newer pushed title revision', async () => {
+    const { api, session } = makeSession()
+    const response = deferred<Awaited<ReturnType<typeof api.onRefreshTitle>>>()
+    api.onRefreshTitle = () => response.promise
+
+    const pending = session.refreshTitle()
+    session.projections.apply('title', '推送的新标题', 9)
+    response.resolve(ok({ title: '迟到的旧标题', seq: 7 }))
+    await expect(pending).resolves.toMatchObject({ ok: true, value: { seq: 7 } })
+    expect(session.projections.faceOf('title').getSnapshot()).toBe('推送的新标题')
+  })
+
+  it('returns the business error untouched and folds a transport throw to internal', async () => {
+    const { api, session } = makeSession()
+    api.onRefreshTitle = () => Promise.resolve(err({ code: 'internal', message: 'provider failed', details: {} }))
+    const rejected = await session.refreshTitle()
+    expect(rejected).toMatchObject({ ok: false, error: { message: 'provider failed' } })
+    api.onRefreshTitle = () => Promise.reject(new Error('refresh transport down'))
+    const folded = await session.refreshTitle()
+    expect(folded).toMatchObject({ ok: false, error: { code: 'internal' } })
+  })
+})
+
 describe('pending interactions', () => {
   it('adds approval/question on requested and removes them on resolved', async () => {
     const { session } = makeSession()

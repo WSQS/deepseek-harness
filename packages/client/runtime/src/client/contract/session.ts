@@ -68,6 +68,16 @@ export interface ISession {
    */
   rename(title: string): Promise<RpcResult<{ title: string; seq: number }>>
   /**
+   * Explicitly refresh the durable session title through the Host title
+   * provider. A user-pinned title is intentionally unpinned.
+   * @param signal - optional cancellation for the auxiliary title request.
+   * @returns the accepted title revision, or the null pair when no eligible human text exists.
+   */
+  refreshTitle(signal?: AbortSignal): Promise<RpcResult<
+    | { title: string; seq: number }
+    | { title: null; seq: null }
+  >>
+  /**
    * Extend the history window backwards (older messages pagination).
    * @returns completion; failures land in snapshot.openState/loadingOlder.
    */
