@@ -61,6 +61,7 @@ import type {
   SubagentInterruptAuthority,
   SubagentReportOptions,
 } from './continuation.ts'
+import { installManagerModeRelay } from './manager-mode.ts'
 import SubagentActivationSetupRegistry from './activation-setup-registry.ts'
 import type { ContinuableSetupContribution } from './activation-setup-registry.ts'
 import { listChildren as listSubagentChildren, listDescendants as listSubagentDescendants } from './list-children.ts'
@@ -110,6 +111,11 @@ export {
   SubagentDepthError,
 } from './child-agent.ts'
 export type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
+export type {
+  ManagerModeMarker,
+  ManagerObservationMessageSource,
+  ManagerObservedMessageKind,
+} from './manager-mode.ts'
 export type {
   ContinuableStart,
   ContinuableStartSpec,
@@ -189,6 +195,7 @@ export class SubagentRuntime extends Service {
         observeActivation: (provider, childId, parent) => this.observeActivation(provider, childId, parent),
       }, this.setupRegistry)
       this.continuations = manager
+      installManagerModeRelay(childCtx)
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */
         if (this.continuations === manager) this.continuations = undefined

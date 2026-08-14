@@ -96,6 +96,8 @@ Provider additions and removals also emit `subagent/provider-added` and `subagen
 
 Continuable children do not create `SubagentRun` or Jobs. The continuation manager directly owns one process-local Activation and retained `AgentHandle` per resident child Session, uses the Agent inbox as the only FIFO, and cold-resumes from the durable descriptor. Exact live direct-parent identity authorizes parent-to-child delivery. Exact live child identity authorizes reports; the manager derives the recipient from durable `parentSession`, and `MessageSource` records the sender without granting authority. Interrupt authority is deliberately wider than delivery authority: a human presents the durable direct-parent address so a live child stays stoppable while its parent Agent is offline, and any exact live ancestor recorded in the Activation's materialization lineage may stop its descendant, because stopping a turn is idempotent and delivers no content.
 
+An agent preset can opt one ordinary root into team-manager observation by appending `subagent/manager-mode` with that Session's own id. The Host walks live `parentSession` ancestry for committed descendant `user/message` events and mirrors direct user messages, non-manager coordinator messages, and nested reports or settlements into the nearest marked manager as `manager-observation` relay context. A Session carrying its own matching marker is a manager boundary and is never relayed upward to an older marked fork ancestor. Direct child reports and settlements already arrive in that root and are not copied; coordinator messages originating from the manager and the relay's own source are skipped, so the normal delivery path stays authoritative and cannot feed back. The descendant and manager Session logs remain the only storage — there is no second message bus. The [team manager observation Agent Note](../../../.agents/notes/implemented/feature/2026-08-14-team-manager-subagent-observation.md) owns the topology and rejected alternatives.
+
 When `ctx.sessionProjections` is available, the service registers two projection units. `subagentTiming` resets at each descriptor so a fork seed's ancestor work cannot enter the child's total, then accumulates `turn/start` → `turn/end` active time and retains same-cut `active.since` and `active.through` bounds for an open turn; while that turn remains open, `active.through` follows the latest folded event, giving an inactive consumer a conservative crash bound without mixing in newer session metadata. `subagent` folds the durable identity — mode plus creation label — from `subagent/descriptor` events with the same last-wins reset discipline, so a fork seed's ancestor descriptor stands only until the child's own overrides it; a malformed or unrecognized-version payload folds to the serializable `null` sentinel — indistinguishable from a log with no descriptor, and surviving every JSON push frame so a consumer replaces a stale identity instead of keeping it — and never throws.
 
 `registerContinuableSetup()` lets optional packages add child-scoped capabilities without teaching the continuation manager their names. Contributions install synchronously before Activation publication, roll back with failed setup, and are released with the child scope. New grants wait for the next Activation, while contribution removal revokes every resident installation immediately.
@@ -107,6 +109,20 @@ The model-facing tool collects synchronously by default: it awaits the child res
 Continuable Activations await a best-effort final session flush without treating listener participation as durability confirmation. One-shot runs retain best-effort session checkpointing, so a completed one-shot child is discoverable after disposal only when its session actually reached persistence; the service does not invent a catalog entry from Task history when that checkpoint is absent.
 
 ## Model Experience
+
+### Manager observation
+
+#### What the model sees
+
+Only a root whose agent preset recorded its own `subagent/manager-mode` marker receives these messages. Each selected descendant message becomes user-role relay context beginning with a route line such as `[Manager observation: the user messaged agent <worker-id> directly.]`, followed by the original content. Ordinary sessions and unmarked roots see nothing.
+
+#### Token effect
+
+Conditional and append-only: each observed descendant message adds its exact content plus one short route line to the manager's next request. Manager-origin directives and direct child reports or settlements add no duplicate observation.
+
+#### KV Cache effect
+
+Append-only in the manager Session. Existing request prefixes remain reusable; the observation is claimed through the manager's normal inbox and then persisted as a later user message.
 
 ### Settlement notice
 
@@ -149,6 +165,7 @@ Prefix-stable within a child: the statement never changes during the child's lif
 - **No current-turn steering** — continuable messages and waking reports enqueue later turns; neither redirects an open turn.
 - **Wake gap during cancellation convergence** — a waking follow-up accepted after the interrupt signal is issued but before the active driver becomes idle remains queued until another waking send. Issue #1838 owns the agent-loop wake latch, which also affects ordinary session cancellation.
 - **Process-local residency** — the Activation inbox and ownership graph do not coordinate two harness processes; concurrent access to one persistence store still requires a durable mailbox and cross-process lease protocol.
+- **Manager observation requires a live ancestry** — the marked manager and every parent needed to walk from the observed Session must be live in this process. The copied message uses the manager inbox, so a crash before that manager claims and logs it can lose the observation even though the original descendant message remains durable.
 - **No replay of accepted-but-unlogged messages** — only messages written to the child Session log are reconstructable with the source that supplied them. A crash may lose an accepted initial prompt or follow-up that never reached the log; a later authorized message can cold-resume the child, but the lost message is not replayed automatically.
 - **No durable report mailbox** — reports require a live direct parent and provide acceptance identity rather than exactly-once delivery or a read receipt.
 - **Lifecycle events are observe-only** — a run-affecting `subagent/end` continuation or decision API waits for a concrete consumer.

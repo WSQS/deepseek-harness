@@ -706,6 +706,17 @@ Source: [`packages/core/session/src/types.ts:254`](../packages/core/session/src/
 
 Source: [`packages/subagent/subagent/src/descriptor.ts:37`](../packages/subagent/subagent/src/descriptor.ts)
 
+<a id="subagentmanager-mode--log-only"></a>
+
+#### `subagent/manager-mode` — log-only
+
+```ts persistence-catalog
+/** Opt-in root identity consumed by the Host manager relay. */
+'subagent/manager-mode': ManagerModeMarker
+```
+
+Source: [`packages/subagent/subagent/src/manager-mode.ts:44`](../packages/subagent/subagent/src/manager-mode.ts)
+
 ### `todo/*`
 
 <a id="todowrite--log-only"></a>

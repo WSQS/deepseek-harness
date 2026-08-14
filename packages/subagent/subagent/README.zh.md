@@ -96,6 +96,8 @@ subagent seam 允许一个 agent（智能体）通过具名提供方把工作委
 
 可继续子级不会创建 `SubagentRun` 或 Task。继续执行管理器为每个驻留子会话直接拥有一个仅存在于当前进程的 Activation 和一个留存的 `AgentHandle`，使用 Agent inbox 作为唯一 FIFO，并从持久化描述符冷恢复。父到子投递由确切在线的直接父级身份授权。上报则由确切在线的子级身份授权；管理器根据持久化的 `parentSession` 推导接收方，`MessageSource` 记录发送方，但不授予权限。中断权限被刻意设计得比投递权限更宽：人类出示持久化直接 parent 地址，因此即使 parent Agent 离线，在线 child 仍可被停止；Activation 物化时记录的任何确切在线 ancestor 也可以停止其后代，因为停止一个轮次是幂等的，且不投递任何内容。
 
+Agent preset 可以通过追加 `subagent/manager-mode` 并写入该会话自己的 id，把一个普通根会话显式加入团队管理者观察模式。Host 会为后代已经提交的 `user/message` 事件沿在线 `parentSession` 祖先链查找最近的已标记管理者，并把用户直发消息、非管理者来源的 coordinator 消息以及嵌套 report 或 settlement 作为 `manager-observation` relay 上下文镜像给它。携带自身匹配标记的 Session 是管理者边界，绝不会继续向更早的已标记 fork 祖先中继。直接 child 的 report 和 settlement 本来就会到达根会话，因此不再复制；由管理者发出的 coordinator 消息以及中继自己的来源也会跳过，所以普通投递路径仍是权威来源，且不会形成反馈循环。后代会话日志和管理者会话日志仍是唯一存储，不会另建消息总线。[团队管理者观察 Agent Note](../../../.agents/notes/implemented/feature/2026-08-14-team-manager-subagent-observation.md)记录了该拓扑与被拒绝的替代方案。
+
 当 `ctx.sessionProjections` 可用时，服务会注册两个投影单元。`subagentTiming` 会在每个描述符处重置，使 fork 种子中的祖先工作不会计入 child 总量，随后累加 `turn/start` → `turn/end` 活跃时间，并为未结束的轮次保留同一切面的 `active.since` 和 `active.through` 边界；在该轮次保持未结束期间，`active.through` 会跟随最近折叠的事件，从而为 inactive 消费方提供保守的崩溃上界，又不会混入更新的会话元数据。`subagent` 以同样的 last-wins 重置纪律从 `subagent/descriptor` 事件折叠持久化身份——模式与创建标签——因此 fork 种子中的祖先描述符只在 child 自身的描述符覆盖之前有效；畸形或版本无法识别的载荷折叠为可序列化的 `null` 哨兵——与没有描述符的日志不可区分，且能完好通过每个 JSON 推送帧，让消费方以之替换掉手中的陈旧身份而非继续保留该身份——绝不抛错。
 
 `registerContinuableSetup()` 允许可选包添加子级作用域能力，而无需让继续执行管理器知道这些能力的名称。贡献会在 Activation 发布前同步安装，在设置失败时一并回滚，并随子级作用域释放。新授权须等到下一个 Activation，移除贡献则会立即撤销每个驻留安装项。
@@ -107,6 +109,20 @@ subagent seam 允许一个 agent（智能体）通过具名提供方把工作委
 可继续 Activation 会等待 best-effort 的最终会话 flush，但不会把 listener 参与视为持久性确认。一次性运行保留尽力执行的会话检查点，因此已完成的一次性 child 只有在其会话确实进入持久化存储时，才可在 dispose 后继续被发现；如果该检查点缺失，服务不会根据 Task 历史虚构目录条目。
 
 ## 模型体验
+
+### 管理者观察
+
+#### 模型看到的内容
+
+只有 agent preset 为自身记录了 `subagent/manager-mode` 标记的根会话才会收到这些消息。每条选中的后代消息都会成为用户角色的 relay 上下文，先出现类似 `[Manager observation: the user messaged agent <worker-id> directly.]` 的路由行，再跟随原始内容。普通会话和未标记根会话不会看到任何新增消息。
+
+#### Token 影响
+
+按条件仅追加：每条被观察的后代消息会把其原始内容和一条简短路由行加入管理者的下一次请求。管理者自己发出的指令，以及直接 child 的 report 或 settlement，不会产生重复观察。
+
+#### KV Cache 影响
+
+在管理者会话中仅追加。既有请求前缀仍可复用；观察消息先经过管理者的普通 inbox 认领，再作为后续用户消息持久化。
 
 ### 结算通知
 
@@ -149,6 +165,7 @@ You are a delegated subagent: your permission scope was fixed when you were star
 - **不对当前轮次进行 steering**：可继续消息和唤醒式 report 会排入后续轮次，均不会重定向正在进行的轮次。
 - **取消收敛期间存在唤醒缺口**：中断信号发出后、活动 driver 进入 idle 前被接受的唤醒型 follow-up 会保持排队，直到另一条唤醒发送到达。Issue #1838 负责 agent-loop 的唤醒锁存；普通会话取消也受此影响。
 - **驻留仅限进程内**：Activation inbox 与所有权图不会在两个 harness 进程之间协调；对单个持久化存储的并发访问仍然需要持久化邮箱和跨进程租约协议。
+- **管理者观察要求祖先链在线**：已标记管理者以及从被观察会话向上遍历时需要经过的每个 parent 都必须在线且位于当前进程。复制消息使用管理者 inbox，因此如果管理者尚未认领并写入日志就发生崩溃，观察副本可能丢失，但后代中的原始消息仍保持持久化。
 - **不回放已接受但未记录的消息**：只有写入子 agent 会话日志的消息才能连同提供该消息的来源一起重建。崩溃可能丢失从未写入日志、已被接受的初始提示词或后续消息；此后一条经授权的消息可以冷恢复该子 agent，但丢失的消息不会自动回放。
 - **没有持久化的上报 mailbox**：上报需要在线直接父级，提供的是接受标识，不保证恰好一次投递，也不提供已读回执。
 - **生命周期事件只供观察**：影响运行的 `subagent/end` 延续或决策接口仍需等待具体消费方。
