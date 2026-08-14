@@ -1,0 +1,241 @@
+/**
+ * System supervisor: a Host-owned control-plane runtime that maintains one
+ * dedicated AI Supervisor Session and relays a read-only, bounded stream of
+ * other sessions' committed activity into it.
+ *
+ * The supervisor identity is Host-owned and durable (a persisted session id),
+ * never asserted by a log marker or a preset, so an ordinary session cannot
+ * claim it and a fork does not inherit it. With the feature disabled — the
+ * default — nothing is mounted and the default mode behaves exactly as before.
+ *
+ * The dedicated session is composed from the shipped `system-supervisor`
+ * agent preset through the preset roster; the runtime itself injects no
+ * prompt and no identity event.
+ *
+ * @module @deepseek-ai/dsh-host-system-supervisor
+ */
+
+import { mkdir } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type { Agent, AgentHandle, AgentOptions, ModelSelection } from '@deepseek-ai/dsh-agent'
+import { errorChain } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import { settingsNamespace } from '@deepseek-ai/dsh-settings'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+// Empty type imports carry the Context merges for the reads below.
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-agent-presets'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import {
+  buildObservationMessage,
+  DEFAULT_MAX_BATCH_MS,
+  DEFAULT_MAX_BATCH_SIZE,
+  DEFAULT_MAX_OBSERVATION_CHARS,
+  ObservationBatcher,
+  observeEvent,
+} from './observation.ts'
+import type { ObservationRecord } from './observation.ts'
+
+export {
+  buildObservationMessage,
+  contentText,
+  DEFAULT_MAX_BATCH_MS,
+  DEFAULT_MAX_BATCH_SIZE,
+  DEFAULT_MAX_OBSERVATION_CHARS,
+  ObservationBatcher,
+  observeEvent,
+  truncate,
+} from './observation.ts'
+export type {
+  ObservationBatcherOptions,
+  ObservationRecord,
+  SupervisorObservationSource,
+  SupervisorObservedKind,
+} from './observation.ts'
+
+/** Cordis plugin name. */
+export const name = 'system-supervisor'
+/** Services the enabled runtime needs; absent, the plugin never activates. */
+export const inject = ['agents', 'sessions', 'settings', 'sessionPersistence', 'agentPresets']
+
+/** Shipped preset the dedicated Supervisor Session is composed from. */
+export const SUPERVISOR_PRESET_ID = 'system-supervisor'
+
+/** Settings namespace carrying the Host-owned supervisor session identity. */
+export const SUPERVISOR_SETTINGS_NAMESPACE = settingsNamespace('system-supervisor')
+
+/** Host-owned settings record: the exact supervisor session id. */
+export interface SupervisorSettings {
+  sessionId: string
+}
+
+/** Schema of the Host-owned supervisor identity section. */
+export const SUPERVISOR_SETTINGS_SCHEMA: z<SupervisorSettings> = z.object({
+  sessionId: z.string(),
+})
+
+/** Plugin configuration. */
+export interface Config {
+  /** Master switch; false (the default) leaves the default mode untouched. */
+  enabled?: boolean
+  /** Optional model route; falls back to the deployment default model. */
+  provider?: string
+  model?: string
+  /** Flush as soon as this many observations accumulate. */
+  maxBatchSize?: number
+  /** Flush no later than this many milliseconds after the first observation. */
+  maxBatchMs?: number
+  /** Per-observation excerpt character budget. */
+  maxObservationChars?: number
+}
+
+/** Runtime schema for plugin configuration. */
+export const Config: z<Config> = z.object({
+  enabled: z.boolean().default(false),
+  provider: z.string(),
+  model: z.string(),
+  maxBatchSize: z.number().min(1).default(DEFAULT_MAX_BATCH_SIZE),
+  maxBatchMs: z.number().min(1).default(DEFAULT_MAX_BATCH_MS),
+  maxObservationChars: z.number().min(1).default(DEFAULT_MAX_OBSERVATION_CHARS),
+})
+
+/** Resolve the supervisor's model route: explicit config, then the default model. */
+export function resolveAgentOptions(ctx: Context, config: Config): AgentOptions {
+  if (config.provider !== undefined && config.model !== undefined) {
+    return { provider: config.provider, model: config.model }
+  }
+  const selection: ModelSelection | undefined = ctx.get('agentDefaultModel')?.currentSelection()
+  return selection === undefined
+    ? {}
+    : { provider: selection.provider, model: selection.model }
+}
+
+/** One live supervisor runtime: identity, the dedicated session, and the relay. */
+class SupervisorRuntime {
+  private agent: Agent | undefined
+  private handle: AgentHandle | undefined
+  private readonly batcher: ObservationBatcher
+  private readonly disposeRelay: () => void
+
+  constructor(
+    private readonly ctx: Context,
+    private readonly config: Config,
+  ) {
+    this.batcher = new ObservationBatcher({
+      /* v8 ignore next -- schema default resolves this; the fallback is defensive */
+      maxBatchSize: config.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE,
+      /* v8 ignore next -- schema default resolves this; the fallback is defensive */
+      maxBatchMs: config.maxBatchMs ?? DEFAULT_MAX_BATCH_MS,
+      deliver: (records) => { this.deliver(records) },
+    })
+    // Root-scoped listener observes every live session's committed appends.
+    this.disposeRelay = ctx.on('session/event', (session, event) => { this.observe(session, event) })
+  }
+
+  /** Create-or-resume the dedicated supervisor session and arm observation. */
+  async start(): Promise<void> {
+    const sessionId = await this.loadOrCreateSupervisorId()
+    const handle = await this.createOrResume(sessionId)
+    this.agent = handle.agent
+    this.handle = handle
+  }
+
+  /** Stop observation and dispose the live supervisor handle; the session stays durable. */
+  dispose(): void {
+    this.disposeRelay()
+    this.batcher.dispose()
+    this.agent = undefined
+    const handle = this.handle
+    this.handle = undefined
+    void handle?.dispose()
+  }
+
+  private observe(session: Session, event: SessionEvent): void {
+    const agent = this.agent
+    /* v8 ignore next -- events landing before the async start arms are dropped */
+    if (agent === undefined) return
+    /* v8 ignore next -- schema defaults resolve this; the fallback is defensive */
+    const budget = this.config.maxObservationChars ?? DEFAULT_MAX_OBSERVATION_CHARS
+    const record = observeEvent(session, event, agent.id, budget)
+    if (record === undefined) return
+    this.batcher.push(record)
+  }
+
+  private deliver(records: readonly ObservationRecord[]): void {
+    const agent = this.agent
+    /* v8 ignore next -- the batcher only delivers once an agent is armed */
+    if (agent === undefined) return
+    // `followup` wakes the driver: only a real batch starts a turn, never
+    // session creation or resume itself.
+    agent.followup(buildObservationMessage(records))
+  }
+
+  /** Read the Host-owned identity, minting and persisting one on first use. */
+  private async loadOrCreateSupervisorId(): Promise<SessionId> {
+    const scope = this.ctx.settings.register(SUPERVISOR_SETTINGS_NAMESPACE, SUPERVISOR_SETTINGS_SCHEMA, {
+      base: { sessionId: '' },
+      applies: 'restart',
+    })
+    const current = scope.get().sessionId
+    if (current !== '') return SessionId(current)
+    const id = SessionId(randomUUID())
+    await scope.update({ sessionId: id })
+    return id
+  }
+
+  /** Restore the persisted session, or create it fresh under the same identity. */
+  private async createOrResume(sessionId: SessionId): Promise<AgentHandle> {
+    const agentOptions = resolveAgentOptions(this.ctx, this.config)
+    const existing = (await this.ctx.sessionPersistence.list()).find(header => header.id === sessionId)
+    if (existing !== undefined) {
+      /* v8 ignore next -- creation always records the preset; the fallback serves legacy sessions */
+      const presetId = existing.agentPreset ?? SUPERVISOR_PRESET_ID
+      return this.ctx.agents.resume({
+        resumeSessionId: sessionId,
+        agentOptions,
+        setup: agentCtx => this.mountPreset(agentCtx, presetId),
+      })
+    }
+    return this.ctx.agents.create({
+      sessionId,
+      meta: { agentPreset: SUPERVISOR_PRESET_ID, cwd: await this.supervisorCwd() },
+      agentOptions,
+      setup: agentCtx => this.mountPreset(agentCtx, SUPERVISOR_PRESET_ID),
+    })
+  }
+
+  /** Compose the dedicated session from its preset; injects no prompt or identity. */
+  private async mountPreset(agentCtx: Context, presetId: string): Promise<void> {
+    await this.ctx.agentPresets.mount(agentCtx, presetId)
+  }
+
+  /** A stable, GUI-visible workspace directory for the dedicated session. */
+  private async supervisorCwd(): Promise<string> {
+    const path = dshHomePath('workspaces', SUPERVISOR_PRESET_ID)
+    await mkdir(path, { recursive: true })
+    return path
+  }
+}
+
+/**
+ * Mount the system supervisor. Disabled by default: with `enabled` false the
+ * plugin returns without injecting anything, so the default mode is unchanged.
+ * @param ctx - Cordis context carrying the injected services.
+ * @param config - validated {@link Config}.
+ */
+export function apply(ctx: Context, config: Config): void {
+  if (config.enabled !== true) return
+  const runtime = new SupervisorRuntime(ctx, config)
+  ctx.effect(() => {
+    const started = runtime.start()
+    /* v8 ignore next 3 -- startup failure is a defensive, logged no-op */
+    started.catch((error: unknown) => {
+      ctx.logger.warn('system-supervisor: startup failed: %s', errorChain(error))
+    })
+    return () => { runtime.dispose() }
+  }, 'systemSupervisor.runtime()')
+}
