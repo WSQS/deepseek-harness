@@ -35,6 +35,7 @@ const INITIAL_TEXT = 'initial target activity'
 const COMMAND_TEXT = 'complete the supervisor command'
 const INITIAL_RESULT = 'TARGET_INITIAL_COMPLETE'
 const COMMAND_RESULT = 'TARGET_COMMAND_COMPLETE'
+const PRIVATE_REASONING = 'TARGET_PRIVATE_REASONING'
 const OBSERVED_RESULT = 'SUPERVISOR_OBSERVED_TARGET_COMPLETION'
 
 /** Stable text response chunks for the deterministic keyless adapter. */
@@ -44,6 +45,20 @@ function textChunks(text: string): StreamChunk[] {
     { type: 'text-delta', index: 0, text },
     { type: 'block-end', index: 0, block: { type: 'text', text } },
     { type: 'usage', usage: { inputTokens: 10, outputTokens: 4 } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+}
+
+/** Stable reasoning plus visible text, proving observation keeps the reasoning private. */
+function reasoningThenTextChunks(reasoning: string, text: string): StreamChunk[] {
+  return [
+    { type: 'block-start', index: 0, blockType: 'reasoning' },
+    { type: 'reasoning-delta', index: 0, text: reasoning },
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } },
+    { type: 'block-start', index: 1, blockType: 'text' },
+    { type: 'text-delta', index: 1, text },
+    { type: 'block-end', index: 1, block: { type: 'text', text } },
+    { type: 'usage', usage: { inputTokens: 10, outputTokens: 8 } },
     { type: 'finish', reason: { kind: 'stop' } },
   ]
 }
@@ -127,7 +142,7 @@ class SupervisorFlowAdapter extends LlmAdapter {
       if (text.includes(COMMAND_TEXT)) {
         const result = lastToolResult(options)
         if (result?.toolCallId === TARGET_TOOL_CALL_ID) {
-          for (const chunk of textChunks(COMMAND_RESULT)) yield chunk
+          for (const chunk of reasoningThenTextChunks(PRIVATE_REASONING, COMMAND_RESULT)) yield chunk
         } else {
           for (const chunk of toolCallChunks(TARGET_TOOL_CALL_ID, 'todo_write', {
             todos: [{ content: 'Record Supervisor flow execution', status: 'completed' }],
@@ -259,7 +274,14 @@ it('snapshots a usable Host directory-command-observation loop', async () => {
     const observedIntermediateToolCall = supervisor.session.events.some(event => event.type === 'user/message'
       && event.data.source.kind === 'supervisor-observation'
       && event.data.content.some(block => block.type === 'text' && block.text.includes('[tool-call todo_write]')))
+    const supervisorObservedReasoning = supervisor.session.events.some(event => event.type === 'user/message'
+      && event.data.source.kind === 'supervisor-observation'
+      && event.data.content.some(block => block.type === 'text' && block.text.includes(PRIVATE_REASONING)))
+    const supervisorProviderSawReasoning = adapter.requests.some(request => request.sessionId === supervisor.id
+      && requestText(request).includes(PRIVATE_REASONING))
     expect(observedIntermediateToolCall).toBe(false)
+    expect(supervisorObservedReasoning).toBe(false)
+    expect(supervisorProviderSawReasoning).toBe(false)
     if (adapter.supervisorSystem === undefined) throw new Error('model never received a supervisor system prompt')
     if (adapter.supervisorToolSchemas === undefined) throw new Error('model never received supervisor tool schemas')
     const durableToolEvents: Array<{
@@ -312,6 +334,8 @@ it('snapshots a usable Host directory-command-observation loop', async () => {
       targetAssistantMessages: assistantTexts(targetHandle.agent.session),
       supervisorCompletionObservation: observationText,
       supervisorObservedIntermediateToolCall: observedIntermediateToolCall,
+      supervisorObservedReasoning,
+      supervisorProviderSawReasoning,
       supervisorObservedCompletion: assistantTexts(supervisor.session).includes(OBSERVED_RESULT),
       durableSupervisorToolEvents: durableToolEvents,
     }

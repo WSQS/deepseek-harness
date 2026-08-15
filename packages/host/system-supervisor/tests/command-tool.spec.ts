@@ -6,7 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { CallId, MessageId } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
-import type { SupervisorAuthority } from '@deepseek-ai/dsh-subagent'
+import type { SupervisorFollowupCapability } from '@deepseek-ai/dsh-subagent'
 import {
   registerSupervisorCommandTool,
   renderSupervisorCommand,
@@ -14,7 +14,6 @@ import {
 } from '../src/command-tool.ts'
 
 const signal = new AbortController().signal
-const authority = {} as SupervisorAuthority
 let ctx: Context
 
 afterEach(async () => {
@@ -26,18 +25,33 @@ type FollowupSpy = ReturnType<typeof vi.fn<(input: UserMessage) => void>>
 
 interface Mounted {
   context: Context
-  followupSupervisor: ReturnType<typeof vi.fn>
+  followupContinuable: ReturnType<typeof vi.fn>
 }
 
-async function mount(isSupervisorActive: () => boolean = () => true): Promise<Mounted> {
+async function mount(
+  isSupervisorActive: () => boolean = () => true,
+  exposeCapability = true,
+): Promise<Mounted> {
   const context = new Context()
   await mountAgentLoopTestDependencies(context)
-  const followupSupervisor = vi.fn(async () => MessageId('accepted-subagent-message'))
-  context.provide('subagents', { followupSupervisor })
+  const followupContinuable = vi.fn(async () => ({
+    commandId: CallId('continuation-command'),
+    messageId: MessageId('accepted-subagent-message'),
+  }))
+  const capability: SupervisorFollowupCapability = {
+    followup: followupContinuable,
+    dispose: vi.fn(),
+  }
   registerTarget(context, 'supervisor')
-  registerSupervisorCommandTool(context, context, SessionId('supervisor'), authority, isSupervisorActive)
+  registerSupervisorCommandTool(
+    context,
+    context,
+    SessionId('supervisor'),
+    () => exposeCapability ? capability : undefined,
+    isSupervisorActive,
+  )
   ctx = context
-  return { context, followupSupervisor }
+  return { context, followupContinuable }
 }
 
 /** Register a minimal exact live Agent for command routing. */
@@ -133,6 +147,13 @@ describe('registerSupervisorCommandTool', () => {
     expect(resultText(result)).toContain('only available to the exact live supervisor Agent')
   })
 
+  it('fails closed before the exact-Agent-bound capability is published', async () => {
+    const { context } = await mount(() => true, false)
+    const result = await execute(context, 'target')
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toContain('only available to the exact live supervisor Agent')
+  })
+
   it('rejects the supervisor itself and unavailable ordinary targets', async () => {
     const { context } = await mount()
     const self = await execute(context, 'supervisor')
@@ -156,7 +177,7 @@ describe('registerSupervisorCommandTool', () => {
   })
 
   it('delivers directly to a live ordinary Agent with supervisor attribution', async () => {
-    const { context, followupSupervisor } = await mount()
+    const { context, followupContinuable } = await mount()
     const { followup } = registerTarget(context, 'ordinary')
     const result = await execute(context, 'ordinary')
 
@@ -175,41 +196,32 @@ describe('registerSupervisorCommandTool', () => {
       commandId: CallId('supervisor-command-call'),
     })
     expect(result.value).toMatchObject({ messageId: message?.id })
-    expect(followupSupervisor).not.toHaveBeenCalled()
+    expect(followupContinuable).not.toHaveBeenCalled()
   })
 
   it('routes a live subagent through supervisor continuation admission', async () => {
-    const { context, followupSupervisor } = await mount()
+    const { context, followupContinuable } = await mount()
     const { followup } = registerTarget(context, 'child', 'subagent')
     const result = await execute(context, 'child')
 
     expect(result.isError).toBe(false)
     expect(followup).not.toHaveBeenCalled()
-    expect(followupSupervisor).toHaveBeenCalledWith(
-      authority,
+    expect(followupContinuable).toHaveBeenCalledWith(
       SessionId('child'),
       [{ type: 'text', text: 'continue the task' }],
-      {
-        source: {
-          kind: 'supervisor',
-          form: 'relay',
-          senderSessionId: SessionId('supervisor'),
-          commandId: CallId('supervisor-command-call'),
-        },
-        signal,
-      },
+      { signal },
     )
     expect(result.value).toEqual({
-      commandId: CallId('supervisor-command-call'),
+      commandId: CallId('continuation-command'),
       messageId: MessageId('accepted-subagent-message'),
       targetSessionId: SessionId('child'),
     })
   })
 
   it('materializes subagent admission failure as not delivered', async () => {
-    const { context, followupSupervisor } = await mount()
+    const { context, followupContinuable } = await mount()
     registerTarget(context, 'one-shot', 'subagent')
-    followupSupervisor.mockRejectedValueOnce(new Error('not a live continuable child'))
+    followupContinuable.mockRejectedValueOnce(new Error('not a live continuable child'))
 
     const result = await execute(context, 'one-shot')
     expect(result.isError).toBe(true)

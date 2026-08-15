@@ -30,8 +30,8 @@ import type {
   AgentSetupCommit,
   CreateAgentOptions,
 } from '@deepseek-ai/dsh-agent'
-import { boundContextSummary, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
-import type { CallId, ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
+import { boundContextSummary, CallId, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
@@ -93,7 +93,7 @@ export interface SubagentSettledMessageSource {
  * Durable attribution for a Host supervisor's follow-up command to one live
  * continuable child. Distinct from {@link CoordinatorMessageSource}: the
  * supervisor is not the child's parent, so the source names the supervisor
- * session and the command tool-call id for audit correlation.
+ * session and the durable command id for audit correlation.
  */
 export interface SupervisorCommandMessageSource {
   readonly kind: 'supervisor'
@@ -102,7 +102,7 @@ export interface SupervisorCommandMessageSource {
   /** Session id of the system supervisor session issuing the command. */
   readonly senderSessionId: SessionId
   /**
-   * Supervisor tool-call id for this command. Correlation only: the child
+   * Durable correlation id assigned by the admitting command path. The child
    * inbox does not deduplicate by it, so it does not make delivery idempotent.
    */
   readonly commandId: CallId
@@ -117,20 +117,40 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-/**
- * Module-private nominal brand. Only {@link SubagentContinuationManager} can
- * mint an object carrying it, so a model or ordinary Agent cannot forge a
- * credential. Same-process trusted Host code is outside the threat boundary.
- */
-const SUPERVISOR_AUTHORITY_BRAND = Symbol('dsh-subagent.supervisor-authority')
+/** Caller-owned cancellation for one Supervisor follow-up admission. */
+export interface SupervisorFollowupOptions {
+  /** Cancellation owns the operation only until inbox insertion. */
+  readonly signal: AbortSignal
+}
+
+/** Identities minted and returned when a continuable child accepts one Supervisor command. */
+export interface SupervisorFollowupAdmission {
+  /** Runtime-minted durable command correlation id. */
+  readonly commandId: CallId
+  /** Stable id of the accepted target inbox message. */
+  readonly messageId: MessageId
+}
 
 /**
- * Opaque supervisor-authority credential. Delivery validates exact-reference
- * membership against the minted set, so possession of the specific reference —
- * not any structural shape — is the capability.
+ * Revocable continuable-child command capability bound to one exact live
+ * Supervisor Agent. The capability supplies durable attribution internally;
+ * callers can neither choose the sender session nor forge command correlation.
  */
-export interface SupervisorAuthority {
-  readonly [SUPERVISOR_AUTHORITY_BRAND]: true
+export interface SupervisorFollowupCapability {
+  /**
+   * Deliver one later FIFO turn to a resident, non-closing continuable child.
+   * @param childId - the live continuable child's durable session id.
+   * @param content - user-role content to deliver.
+   * @param options - caller cancellation through inbox acceptance.
+   * @returns the accepted command and message identities.
+   */
+  followup(
+    childId: SessionId,
+    content: ContentBlock[],
+    options: SupervisorFollowupOptions,
+  ): Promise<SupervisorFollowupAdmission>
+  /** Synchronously and idempotently close further admission. */
+  dispose(): void
 }
 
 /** Deployment scheduling policy for accepted child reports. */
@@ -388,8 +408,6 @@ export class SubagentContinuationManager {
   /** Materializations admitted before drain, tracked through publication or rollback. */
   private readonly materializations = new Set<Materialization>()
   private readonly locks = new ChildLock()
-  /** Minted supervisor authority credentials; exact-reference membership is the gate. */
-  private readonly supervisorAuthorities = new Set<SupervisorAuthority>()
   /** Structural Cordis owner of every Activation handle. */
   private readonly ownerCtx: Context
   /**
@@ -543,93 +561,81 @@ export class SubagentContinuationManager {
   }
 
   /**
-   * Mint one opaque supervisor-authority credential and register it with this
-   * manager. The exact returned reference is the capability; follow-up
-   * validates reference membership, so a model or ordinary Agent cannot forge
-   * one. Same-process trusted Host code is outside the threat boundary.
-   * @returns the minted authority.
+   * Bind one revocable follow-up capability to an exact live Supervisor Agent.
+   * The returned capability constructs its sender attribution and command id
+   * internally. Only a resident, non-closing continuable child is addressable;
+   * absent or cold children fail closed and settlement remains owned by the
+   * child's durable direct parent.
+   * @param supervisor - exact live Supervisor Agent authorized to issue commands.
+   * @returns a capability the Supervisor Host owns and disposes before the Agent.
+   * @throws when the manager is draining or the exact Agent is not live.
    */
-  mintSupervisorAuthority(): SupervisorAuthority {
-    const authority: SupervisorAuthority = { [SUPERVISOR_AUTHORITY_BRAND]: true }
-    this.supervisorAuthorities.add(authority)
-    return authority
-  }
-
-  /**
-   * Revoke one exact supervisor-authority reference; repeated revocation is a no-op.
-   * @param authority - the exact manager-minted reference to revoke.
-   */
-  revokeSupervisorAuthority(authority: SupervisorAuthority): void {
-    this.supervisorAuthorities.delete(authority)
-  }
-
-  /**
-   * Deliver one later message to a known live continuable child under a minted
-   * supervisor authority. Unlike {@link followup}, the caller is not the
-   * child's direct parent: lineage authorization and ownership acquisition are
-   * both deliberately skipped, and the settlement `announced` flag is left to
-   * the child's durable parent, which owns that account. Settlement itself
-   * still resolves to the durable parent because `notifySettlement` reads the
-   * Activation's `parentSession`, never the caller. Only a resident,
-   * non-closing Activation is addressable — an absent or cold child fails
-   * closed rather than cold-resuming.
-   * @param authority - the exact minted authority credential.
-   * @param childId - the durable child session id.
-   * @param content - the user-role content to deliver.
-   * @param options - the message source fields and caller cancellation.
-   * @returns the accepted message's inbox id.
-   * @throws when the authority was not minted here, the source is not a
-   *   supervisor command, the target is not a live continuable child, or the
-   *   message was not admitted.
-   */
-  async followupSupervisor(
-    authority: SupervisorAuthority,
-    childId: SessionId,
-    content: ContentBlock[],
-    options: SubagentFollowupOptions,
-  ): Promise<MessageId> {
-    if (options.source.kind !== 'supervisor') {
+  createSupervisorFollowup(supervisor: Agent): SupervisorFollowupCapability {
+    if (this.draining) {
       throw new SubagentError(
-        `supervisor follow-up to "${childId}" requires a supervisor command source`,
-        'INVALID_SOURCE',
+        'continuable subagents are draining; Supervisor follow-up is unavailable',
+        'DRAINING',
       )
     }
-    // oxlint-disable-next-line typescript/require-await -- admission is synchronous inside the child lock, so there is nothing to await
-    return this.locks.run(childId, async () => {
-      options.signal.throwIfAborted()
-      if (!this.supervisorAuthorities.has(authority)) {
-        throw new SubagentError(
-          `supervisor follow-up to "${childId}" requires a minted supervisor authority`,
-          'UNAUTHORIZED',
-        )
-      }
-      // Re-check the admission cutoff inside the child lock, after abort and
-      // authority checks, so a drain that starts while this critical section is queued
-      // still rejects before admission — mirroring `submitAdmitted`.
-      if (this.draining) {
-        throw new SubagentError(
-          'continuable subagents are draining; the operation was not admitted',
-          'DRAINING',
-        )
-      }
-      const activation = this.activations.get(childId)
-      if (activation === undefined) {
-        throw new SubagentError(
-          `subagent "${childId}" is not a live continuable child`,
-          'NOT_A_LIVE_CONTINUABLE',
-        )
-      }
-      if (activation.disposal !== undefined) {
-        throw new SubagentError(
-          `subagent "${childId}" activation is being disposed; the message was not accepted`,
-          'ACTIVATION_CLOSING',
-        )
-      }
-      const message = createUserMessage({ content, source: options.source })
-      return this.admitWaking(activation, message.id, () => {
-        activation.handle.agent.followup(message)
-      })
-    })
+    if (this.ctx.agents.get(supervisor.id) !== supervisor) {
+      throw new SubagentError(
+        'Supervisor follow-up requires an exact live Agent',
+        'UNAUTHORIZED',
+      )
+    }
+
+    let active = true
+    return {
+      followup: (childId, content, options) => {
+        return this.locks.run(childId, () => {
+          options.signal.throwIfAborted()
+          if (!active || this.ctx.agents.get(supervisor.id) !== supervisor) {
+            throw new SubagentError(
+              `supervisor follow-up to "${childId}" requires its exact live capability owner`,
+              'UNAUTHORIZED',
+            )
+          }
+          // Re-check the manager cutoff inside the child lock so a drain that
+          // starts while this operation is queued rejects before admission.
+          if (this.draining) {
+            throw new SubagentError(
+              'continuable subagents are draining; the operation was not admitted',
+              'DRAINING',
+            )
+          }
+          const activation = this.activations.get(childId)
+          if (activation === undefined) {
+            throw new SubagentError(
+              `subagent "${childId}" is not a live continuable child`,
+              'NOT_A_LIVE_CONTINUABLE',
+            )
+          }
+          if (activation.disposal !== undefined) {
+            throw new SubagentError(
+              `subagent "${childId}" activation is being disposed; the message was not accepted`,
+              'ACTIVATION_CLOSING',
+            )
+          }
+          const commandId = CallId(randomUUID())
+          const message = createUserMessage({
+            content,
+            source: {
+              kind: 'supervisor',
+              form: 'relay',
+              senderSessionId: supervisor.id,
+              commandId,
+            },
+          })
+          const messageId = this.admitWaking(activation, message.id, () => {
+            activation.handle.agent.followup(message)
+          })
+          return Promise.resolve({ commandId, messageId })
+        })
+      },
+      dispose: () => {
+        active = false
+      },
+    }
   }
 
   /**
@@ -707,17 +713,18 @@ export class SubagentContinuationManager {
    * @throws {SubagentError} when the sender is unauthorized, the parent is not
    *   live, or continuation admission is closing.
    */
-  // oxlint-disable-next-line typescript/require-await -- keep rejection semantics without yielding during admission
-  async reportFrom(
+  reportFrom(
     child: Agent,
     content: ContentBlock[],
     options: SubagentReportOptions,
   ): Promise<MessageId> {
-    options.signal.throwIfAborted()
-    this.assertAdmitting(child)
-    const activation = this.authorizeReporter(child)
-    const parent = this.resolveReportParent(child)
-    return this.deliverReport(activation, parent, content, options.delivery)
+    return new Promise((resolve) => {
+      options.signal.throwIfAborted()
+      this.assertAdmitting(child)
+      const activation = this.authorizeReporter(child)
+      const parent = this.resolveReportParent(child)
+      resolve(this.deliverReport(activation, parent, content, options.delivery))
+    })
   }
 
   /** Authorize only the exact Agent of one resident Activation. */

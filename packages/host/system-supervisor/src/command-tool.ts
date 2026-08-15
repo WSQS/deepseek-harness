@@ -15,7 +15,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { CallId, ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { SupervisorAuthority } from '@deepseek-ai/dsh-subagent'
+import type { SupervisorFollowupCapability } from '@deepseek-ai/dsh-subagent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 /** Model-facing name of the Host-injected supervisor command tool. */
@@ -48,14 +48,14 @@ export function renderSupervisorCommand(result: {
  * @param ctx - Host context supplying the live Agent registry and subagent runtime.
  * @param agentCtx - the dedicated supervisor's agent-scoped context.
  * @param supervisorSessionId - exact supervisor session id the tool is bound to.
- * @param authority - process-local subagent authority held by the Host runtime.
+ * @param getSupervisorFollowup - current exact-Agent-bound continuable-child capability.
  * @param isSupervisorActive - private runtime capability that closes before teardown.
  */
 export function registerSupervisorCommandTool(
   ctx: Context,
   agentCtx: Context,
   supervisorSessionId: SessionId,
-  authority: SupervisorAuthority,
+  getSupervisorFollowup: () => SupervisorFollowupCapability | undefined,
   isSupervisorActive: () => boolean,
 ): void {
   agentCtx.tools.register(defineTool({
@@ -68,10 +68,10 @@ export function registerSupervisorCommandTool(
       + 'work already underway. Cold sessions, one-shot subagents, closing targets, and the '
       + 'Supervisor Session itself are rejected and never resumed. Acceptance means durable inbox insertion, not '
       + 'execution: later target cancellation can discard unclaimed work. It returns command and target message ids; '
-      + 'a terminal text answer arrives through the observation stream only after the target turn ends, while intermediate '
+      + 'a terminal visible-text answer arrives through the observation stream only after the target turn ends, while intermediate '
       + 'assistant tool-call steps are not completion observations. A failure means the message was '
-      + 'not delivered. The target keeps its existing sandbox, approval, filesystem, lifecycle, and '
-      + 'settlement policy.',
+      + 'not delivered. Observation never relays reasoning blocks. The target keeps its existing sandbox, approval, '
+      + 'filesystem, lifecycle, and settlement policy.',
     parameters: {
       target_session_id: {
         type: 'string',
@@ -98,10 +98,12 @@ export function registerSupervisorCommandTool(
     },
     async execute(args, exec) {
       const supervisor = exec.agent
+      const supervisorFollowup = getSupervisorFollowup()
       if (!isSupervisorActive()
         || supervisor === undefined
         || supervisor.id !== supervisorSessionId
-        || ctx.agents.get(supervisorSessionId) !== supervisor) {
+        || ctx.agents.get(supervisorSessionId) !== supervisor
+        || supervisorFollowup === undefined) {
         throw new Error('supervisor_send_message is only available to the exact live supervisor Agent')
       }
       const targetSessionId = SessionId(args.target_session_id)
@@ -112,24 +114,26 @@ export function registerSupervisorCommandTool(
       if (target === undefined) {
         throw new Error(`supervisor_send_message target "${targetSessionId}" is not a live Agent; the message was not delivered`)
       }
-      const commandId = exec.callId
       const content: ContentBlock[] = [{ type: 'text', text: args.message }]
-      const source = {
-        kind: 'supervisor' as const,
-        form: 'relay' as const,
-        senderSessionId: supervisorSessionId,
-        commandId,
-      }
+      let commandId: CallId
       let messageId: MessageId
       try {
         if (target.session.header.origin === 'subagent') {
-          messageId = await ctx.subagents.followupSupervisor(authority, targetSessionId, content, {
-            source,
-            signal: exec.signal,
-          })
+          const admission = await supervisorFollowup.followup(targetSessionId, content, { signal: exec.signal })
+          commandId = admission.commandId
+          messageId = admission.messageId
         } else {
           exec.signal.throwIfAborted()
-          const message = createUserMessage({ content, source })
+          commandId = exec.callId
+          const message = createUserMessage({
+            content,
+            source: {
+              kind: 'supervisor',
+              form: 'relay',
+              senderSessionId: supervisorSessionId,
+              commandId,
+            },
+          })
           target.followup(message)
           messageId = message.id
         }

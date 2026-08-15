@@ -70,21 +70,23 @@ export function truncate(text: string, budget: number): string {
 }
 
 /**
- * Fold model-facing content blocks into one readable text excerpt.
- * @param blocks - model-facing content to render.
- * @returns readable text with non-text blocks represented or omitted by policy.
+ * Reduce cross-session content to its user-visible observation excerpt.
+ * Reasoning and tool results never cross into the Supervisor Session; coarse
+ * tool names and image presence remain visible without their hidden payloads.
+ * @param blocks - committed content to reduce for cross-session observation.
+ * @returns visible text with permitted non-text blocks represented by markers.
  */
-export function contentText(blocks: readonly ContentBlock[]): string {
+export function observationContentText(blocks: readonly ContentBlock[]): string {
   const parts: string[] = []
   for (const block of blocks) {
-    if (block.type === 'text' || block.type === 'reasoning') {
+    if (block.type === 'text') {
       if (block.text.trim() !== '') parts.push(block.text)
     } else if (block.type === 'tool-call') {
       parts.push(`[tool-call ${block.name}]`)
     } else if (block.type === 'image') {
       parts.push('[image]')
     }
-    // `tool-result` and any unknown block carry no readable surface text here.
+    // Reasoning, tool results, and unknown blocks carry no observable text.
   }
   return parts.join('\n').trim()
 }
@@ -104,8 +106,8 @@ function observableUserKind(source: MessageSource): SupervisorObservedKind | und
       // `plugin`, `tool`, `model`, `goal`, `manager-observation`, and this
       // module's own `supervisor-observation` are synthetic, loop-prone, or
       // not human-addressed and therefore never observed. `manager-observation`
-      // (a Team Manager's mirror) and the future `supervisor` command source
-      // are excluded here so neither can echo into the system relay.
+      // (a Team Manager's mirror) and the `supervisor` command source are
+      // excluded here so neither can echo into the system relay.
       return undefined
   }
 }
@@ -115,10 +117,9 @@ function observableUserKind(source: MessageSource): SupervisorObservedKind | und
  *
  * Covers other sessions' `user/message` (human, coordinator, subagent report
  * and settlement sources), terminal text assistant output selected when its
- * `turn/end` commits, and `goal/change` status mutations. Intermediate
- * assistant tool-call steps, reasoning-only output, streaming chunks, tool events,
- * synthetic plugin context, Team Manager mirrors, and the supervisor's own
- * session are excluded.
+ * `turn/end` commits, and `goal/change` status mutations. Every reasoning block,
+ * intermediate assistant tool-call step, streaming chunk, tool event, synthetic
+ * plugin context, Team Manager mirror, and the supervisor's own session is excluded.
  *
  * @param session - the session whose log accepted `event`.
  * @param event - the committed event to inspect.
@@ -138,7 +139,7 @@ export function observeEvent(
     case 'user/message': {
       const observedKind = observableUserKind(event.data.source)
       if (observedKind === undefined) return undefined
-      let excerpt = contentText(event.data.content)
+      let excerpt = observationContentText(event.data.content)
       // A settlement account is carried on the source, not the content; fall
       // back to it so a contentless "child settled" notice is still observable.
       if (excerpt === '' && event.data.source.kind === 'subagent-settled') {

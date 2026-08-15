@@ -139,7 +139,7 @@ The Agent inbox is the only queue. Every continuation message becomes one `Agent
 
 Follow-up authority comes from an exact live Agent tool context. The authenticated Agent must be the durable child's direct parent recorded in `SessionHeader.parentSession`. `MessageSource` and `senderSessionId` record who supplied an admitted message but grant no authority; the optional model-facing tool uses `CoordinatorMessageSource`.
 
-`SupervisorAuthority` is a process-local exact-reference capability minted and revoked by one continuation manager for trusted Host code. `followupSupervisor()` validates revocation and resident, non-closing target admission inside the child lock, never cold-resumes, and leaves durable-parent ownership and settlement reporting unchanged.
+`createSupervisorFollowup(supervisor)` binds a revocable capability to one exact live Supervisor Agent. The capability's `followup()` method constructs durable sender attribution and command correlation internally, validates capability liveness and resident, non-closing target admission inside the child lock, never cold-resumes, and leaves durable-parent ownership and settlement reporting unchanged.
 
 For both operations the caller signal owns lookup, materialization, and admission only until inbox acceptance. Afterwards the manager owns the Activation independently: later caller cancellation neither cancels the accepted turn nor disposes the child, and the seam exposes no steering operation.
 
@@ -513,39 +513,15 @@ async startContinuable(spec: ContinuableStartSpec): Promise<ContinuableStart>
 async followup( parent: Agent, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions, ): Promise<MessageId>
 
 /**
- * Mint one opaque supervisor-authority credential for this runtime's
- * continuation manager. The Host holds the exact returned reference and
- * presents it to {@link followupSupervisor}; the model and ordinary Agents
- * cannot forge it. Same-process trusted Host code is outside the threat
- * boundary.
- * @returns the minted authority.
- * @throws when continuation services are unavailable.
+ * Bind a revocable continuable-child follow-up capability to one exact live
+ * Supervisor Agent. The capability constructs durable sender attribution and
+ * command correlation internally, and the owning Host disposes it before the
+ * Supervisor Agent.
+ * @param supervisor - exact live Supervisor Agent authorized to issue commands.
+ * @returns the bound follow-up capability.
+ * @throws when continuation services are unavailable, draining, or the exact Agent is not live.
  */
-mintSupervisorAuthority(): SupervisorAuthority
-
-/**
- * Revoke one exact supervisor-authority credential. If continuation services
- * already left, their process-local credential set left with them.
- * @param authority - the exact credential to revoke.
- */
-revokeSupervisorAuthority(authority: SupervisorAuthority): void
-
-/**
- * Deliver one later message to a live continuable child under a minted
- * supervisor authority, without becoming that child's direct parent. Only a
- * resident, non-closing Activation is addressable; an absent or cold child
- * is rejected rather than cold-resumed, and settlement still resolves to the
- * child's durable parent.
- * @param authority - the exact minted authority credential.
- * @param childId - the durable child session id.
- * @param content - the user-role content to deliver.
- * @param options - the message source fields and caller cancellation.
- * @returns the accepted message's inbox id.
- * @throws when the authority was not minted here, the source is not a
- *   supervisor command, the target is not a live continuable child, or the
- *   message was not admitted.
- */
-async followupSupervisor( authority: SupervisorAuthority, childId: SessionId, content: ContentBlock[], options: SubagentFollowupOptions, ): Promise<MessageId>
+createSupervisorFollowup(supervisor: Agent): SupervisorFollowupCapability
 
 /**
  * Interrupt one live continuable child's current turn under a human parent
@@ -683,7 +659,7 @@ async start(name: string, request: SubagentStartRequest): Promise<SubagentRun>
 
 Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [SessionId](core.md)
 
-Source: [`packages/subagent/subagent/src/index.ts:180`](../../packages/subagent/subagent/src/index.ts)
+Source: [`packages/subagent/subagent/src/index.ts:182`](../../packages/subagent/subagent/src/index.ts)
 
 <a id="subagent-events"></a>
 
@@ -709,7 +685,7 @@ A published child settled. Scope-filtered dispatch uses the same delegating pare
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/subagent/subagent/src/index.ts:175`](../../packages/subagent/subagent/src/index.ts)
+Source: [`packages/subagent/subagent/src/index.ts:177`](../../packages/subagent/subagent/src/index.ts)
 
 <a id="subagentprovider-added--emit"></a>
 
@@ -726,7 +702,7 @@ A provider became resolvable in the registry.
 'subagent/provider-added'(provider: SubagentProvider): void
 ```
 
-Source: [`packages/subagent/subagent/src/index.ts:149`](../../packages/subagent/subagent/src/index.ts)
+Source: [`packages/subagent/subagent/src/index.ts:151`](../../packages/subagent/subagent/src/index.ts)
 
 <a id="subagentprovider-removed--emit"></a>
 
@@ -743,7 +719,7 @@ A provider left the registry. Accepted runs remain holder-owned.
 'subagent/provider-removed'(name: string): void
 ```
 
-Source: [`packages/subagent/subagent/src/index.ts:155`](../../packages/subagent/subagent/src/index.ts)
+Source: [`packages/subagent/subagent/src/index.ts:157`](../../packages/subagent/subagent/src/index.ts)
 
 <a id="subagentstart--emit"></a>
 
@@ -767,5 +743,5 @@ A provider established a published child. For in-process providers, `ctx.agents.
 
 Types: [Scoped](scope.md)
 
-Source: [`packages/subagent/subagent/src/index.ts:166`](../../packages/subagent/subagent/src/index.ts)
+Source: [`packages/subagent/subagent/src/index.ts:168`](../../packages/subagent/subagent/src/index.ts)
 <!-- END GENERATED cordis-surface -->

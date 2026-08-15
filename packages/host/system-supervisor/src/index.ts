@@ -30,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import type { SupervisorAuthority } from '@deepseek-ai/dsh-subagent'
+import type { SupervisorFollowupCapability } from '@deepseek-ai/dsh-subagent'
 import {
   buildObservationMessage,
   DEFAULT_MAX_BATCH_MS,
@@ -52,7 +52,6 @@ import {
 
 export {
   buildObservationMessage,
-  contentText,
   DEFAULT_MAX_BATCH_MS,
   DEFAULT_MAX_BATCH_SIZE,
   DEFAULT_MAX_OBSERVATION_CHARS,
@@ -60,6 +59,7 @@ export {
   DEFAULT_MIN_DELIVERY_INTERVAL_MS,
   ObservationBatcher,
   ObservationRelay,
+  observationContentText,
   observeEvent,
   truncate,
 } from './observation.ts'
@@ -195,15 +195,17 @@ class SupervisorRuntime {
   private readonly batcher: ObservationBatcher
   private readonly relay: ObservationRelay
   private readonly disposeRelay: () => void
-  private readonly supervisorAuthority: SupervisorAuthority
+  private readonly disposeOwnerSignal: () => void
+  private supervisorFollowup: SupervisorFollowupCapability | undefined
+  private closingAgent: Agent | undefined
   private active = true
+  private disposal: Promise<void> | undefined
   private startupSettled: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly ctx: Context,
     private readonly config: Config,
   ) {
-    this.supervisorAuthority = ctx.subagents.mintSupervisorAuthority()
     this.relay = new ObservationRelay({
       /* v8 ignore next -- schema default resolves this; the fallback is defensive */
       maxPendingRecords: config.maxPendingRecords ?? DEFAULT_MAX_PENDING_RECORDS,
@@ -222,6 +224,12 @@ class SupervisorRuntime {
     })
     // Root-scoped listener observes every live session's committed appends.
     this.disposeRelay = ctx.on('session/event', (session, event) => { this.observe(session, event) })
+    const ownerFiber = ctx.fiber
+    // Cordis reports owner disposal before a still-loading plugin can unwind its
+    // effects. Close root work and admission at that synchronous notification.
+    this.disposeOwnerSignal = ctx.on('internal/plugin', (fiber) => {
+      if (fiber === ownerFiber) this.closeAdmission()
+    })
   }
 
   /** Create-or-resume the dedicated supervisor session and arm observation. */
@@ -231,7 +239,7 @@ class SupervisorRuntime {
     return operation
   }
 
-  /** Perform the one startup transaction, rolling back a handle that lands after disposal starts. */
+  /** Perform the one startup transaction, rolling back every resource that cannot be published. */
   private async startOnce(): Promise<void> {
     const sessionId = await this.loadOrCreateSupervisorId()
     const handle = await this.createOrResume(sessionId)
@@ -239,24 +247,82 @@ class SupervisorRuntime {
       await handle.dispose()
       return
     }
+
+    let supervisorFollowup: SupervisorFollowupCapability
+    try {
+      supervisorFollowup = this.ctx.subagents.createSupervisorFollowup(handle.agent)
+    } catch (startupError: unknown) {
+      try {
+        await handle.dispose()
+      } catch (cleanupError: unknown) {
+        throw new AggregateError(
+          [startupError, cleanupError],
+          'system-supervisor follow-up binding failed and its handle rollback also failed',
+        )
+      }
+      throw startupError
+    }
+    this.supervisorFollowup = supervisorFollowup
     this.agent = handle.agent
     this.handle = handle
   }
 
-  /** Stop observation and dispose the live supervisor handle; the session stays durable. */
-  async dispose(): Promise<void> {
-    if (this.active) {
-      this.active = false
-      this.disposeRelay()
-      this.batcher.dispose()
-      this.relay.dispose()
-      this.ctx.subagents.revokeSupervisorAuthority(this.supervisorAuthority)
-      this.agent = undefined
+  /** Close root work plus command and observation admission synchronously; repeated closure is a no-op. */
+  private closeAdmission(): void {
+    if (!this.active) return
+    this.active = false
+    const agent = this.agent
+    this.agent = undefined
+    this.supervisorFollowup?.dispose()
+    this.supervisorFollowup = undefined
+    if (agent !== undefined) {
+      this.closingAgent = agent
+      agent.cancel({ kind: 'disposed' })
+    }
+  }
+
+  /** Drain continuable descendants and dispose the live Supervisor handle; callers join one transaction. */
+  dispose(): Promise<void> {
+    this.closeAdmission()
+    return this.disposal ??= this.disposeOnce()
+  }
+
+  /** Complete the one teardown transaction while preserving independent failures. */
+  private async disposeOnce(): Promise<void> {
+    const errors: unknown[] = []
+    const descendantDrain = this.closingAgent === undefined
+      ? undefined
+      : this.ctx.subagents.drainContinuableDescendants([this.closingAgent])
+    const disposers = [
+      this.disposeOwnerSignal,
+      this.disposeRelay,
+      () => { this.batcher.dispose() },
+      () => { this.relay.dispose() },
+    ]
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch (error: unknown) {
+        errors.push(error)
+      }
+    }
+    try {
+      await descendantDrain
+    } catch (error: unknown) {
+      errors.push(error)
     }
     await this.startupSettled
     const handle = this.handle
     this.handle = undefined
-    await handle?.dispose()
+    try {
+      await handle?.dispose()
+    } catch (error: unknown) {
+      errors.push(error)
+    } finally {
+      this.closingAgent = undefined
+    }
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, 'system-supervisor teardown failed')
   }
 
   private observe(session: Session, event: SessionEvent): void {
@@ -297,15 +363,18 @@ class SupervisorRuntime {
     const agentOptions = resolveAgentOptions(this.ctx, this.config)
     const expectedCwd = await this.supervisorCwd()
     const existing = (await this.ctx.sessionPersistence.list()).find(header => header.id === sessionId)
+    // The application root owns the handle structurally. Plugin unload must run
+    // this runtime's ordered descendant drain before the handle effects unwind.
+    const agents = this.ctx.root.agents
     if (existing !== undefined) {
       assertSupervisorHeader(existing, expectedCwd)
-      return this.ctx.agents.resume({
+      return agents.resume({
         resumeSessionId: sessionId,
         agentOptions,
         setup: agentCtx => this.mountPreset(agentCtx, SUPERVISOR_PRESET_ID, sessionId),
       })
     }
-    return this.ctx.agents.create({
+    return agents.create({
       sessionId,
       meta: { agentPreset: SUPERVISOR_PRESET_ID, cwd: expectedCwd },
       agentOptions,
@@ -322,7 +391,7 @@ class SupervisorRuntime {
       this.ctx,
       agentCtx,
       sessionId,
-      this.supervisorAuthority,
+      () => this.supervisorFollowup,
       isSupervisorActive,
     )
   }
@@ -347,10 +416,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const runtime = new SupervisorRuntime(ctx, config)
   const startup = ctx.effect(async function* () {
     await runtime.start()
+    yield () => runtime.dispose()
   }, 'systemSupervisor.startup()')
-  // Registered second so owner unload starts revocation and late-handle rollback
-  // before it joins the startup effect itself.
-  ctx.effect(() => () => runtime.dispose(), 'systemSupervisor.runtime()')
   try {
     await startup
   } catch (startupError: unknown) {

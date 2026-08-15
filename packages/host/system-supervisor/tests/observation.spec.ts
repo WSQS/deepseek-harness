@@ -9,8 +9,8 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import {
   buildObservationMessage,
-  contentText,
   ObservationBatcher,
+  observationContentText,
   ObservationRelay,
   observeEvent,
   truncate,
@@ -36,16 +36,16 @@ function appendUser(session: Session, source: UserMessage['source'], text: strin
   }), { surfaceOp: 'append' })
 }
 
-describe('contentText and truncate', () => {
-  it('folds readable blocks and drops tool results and blank text', () => {
-    expect(contentText([
+describe('observationContentText and truncate', () => {
+  it('keeps visible text and coarse markers while dropping reasoning and tool results', () => {
+    expect(observationContentText([
       { type: 'text', text: 'hello' },
       { type: 'text', text: '   ' },
       { type: 'reasoning', text: 'thinking' },
       { type: 'tool-call', id: 'c1' as never, name: 'read', arguments: '{}' },
       { type: 'tool-result', toolCallId: 'c1' as never, content: [{ type: 'text', text: 'nested' }] },
       { type: 'image', attachment: {} as never },
-    ])).toBe('hello\nthinking\n[tool-call read]\n[image]')
+    ])).toBe('hello\n[tool-call read]\n[image]')
   })
 
   it('truncates to the budget with an ellipsis', () => {
@@ -78,6 +78,39 @@ describe('observeEvent selection', () => {
     expect(observeEvent(session, report, SessionId('sup'), 100)?.observedKind).toBe('subagent-report')
     expect(observeEvent(session, settled, SessionId('sup'), 100)?.observedKind).toBe('subagent-settled')
     expect(observeEvent(session, plugin, SessionId('sup'), 100)).toBeUndefined()
+  })
+
+  it.each([
+    ['user', { kind: 'user' }],
+    ['coordinator', { kind: 'coordinator', form: 'relay', senderSessionId: SessionId('peer') }],
+    ['subagent report', { kind: 'subagent-report', form: 'relay', senderSessionId: SessionId('child') }],
+    ['subagent settlement', { kind: 'subagent-settled', form: 'notice', summary: 'done', senderSessionId: SessionId('child') }],
+  ] as const)('excludes reasoning from an observable %s message', (_name, source) => {
+    const session = ctx.sessions.create(SessionId('s'))
+    const event = session.append('user/message', createUserMessage({
+      content: [
+        { type: 'text', text: 'visible content' },
+        { type: 'reasoning', text: 'private reasoning' },
+      ],
+      source,
+    }), { surfaceOp: 'append' })
+
+    const observed = observeEvent(session, event, SessionId('sup'), 100)
+    expect(observed?.excerpt).toBe('visible content')
+    expect(observed?.excerpt).not.toContain('private reasoning')
+  })
+
+  it('drops reasoning-only user content except for the runtime-authored settlement summary', () => {
+    const session = ctx.sessions.create(SessionId('s'))
+    const reasoning = [{ type: 'reasoning' as const, text: 'private reasoning' }]
+    const user = session.append('user/message', createUserMessage({ content: reasoning, source: { kind: 'user' } }), { surfaceOp: 'append' })
+    const settled = session.append('user/message', createUserMessage({
+      content: reasoning,
+      source: { kind: 'subagent-settled', form: 'notice', summary: 'child finished', senderSessionId: SessionId('child') },
+    }), { surfaceOp: 'append' })
+
+    expect(observeEvent(session, user, SessionId('sup'), 100)).toBeUndefined()
+    expect(observeEvent(session, settled, SessionId('sup'), 100)?.excerpt).toBe('child finished')
   })
 
   it('drops Team Manager mirrors so a manager relay cannot echo into the system relay', () => {
@@ -128,7 +161,10 @@ describe('observeEvent selection', () => {
       message: {
         id: 'm-final' as never,
         role: 'assistant',
-        content: [{ type: 'text', text: 'answer' }],
+        content: [
+          { type: 'reasoning', text: 'private reasoning' },
+          { type: 'text', text: 'answer' },
+        ],
         source: { kind: 'model', provider: 'p', model: 'm' },
       },
     }, { surfaceOp: 'append' })
@@ -143,6 +179,35 @@ describe('observeEvent selection', () => {
       excerpt: 'answer',
     })
     expect(observeEvent(session, end, SessionId('sup'), 100)?.label).toContain('assistant-final s turn 1')
+  })
+
+  it('observes max-token visible text and drops non-successful turn endings', () => {
+    const session = ctx.sessions.create(SessionId('s'))
+    session.append('assistant/message', {
+      turn: 4,
+      step: 0,
+      message: {
+        id: 'm-max-tokens' as never,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'bounded answer' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
+    }, { surfaceOp: 'append' })
+    const maxTokens = session.append('turn/end', { turn: 4, reason: { kind: 'max-tokens' } })
+    expect(observeEvent(session, maxTokens, SessionId('sup'), 100)?.excerpt).toBe('bounded answer')
+
+    session.append('assistant/message', {
+      turn: 5,
+      step: 0,
+      message: {
+        id: 'm-blocked' as never,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'not terminal success' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
+    }, { surfaceOp: 'append' })
+    const blocked = session.append('turn/end', { turn: 5, reason: { kind: 'blocked' } })
+    expect(observeEvent(session, blocked, SessionId('sup'), 100)).toBeUndefined()
   })
 
   it('does not present tool-call-only or reasoning-only terminal steps as an assistant answer', () => {
@@ -395,12 +460,12 @@ describe('buildObservationMessage', () => {
   it('stamps the dedicated supervisor-observation source', () => {
     const message = buildObservationMessage([record(1)])
     expect(message.source).toEqual({ kind: 'supervisor-observation', form: 'recall' })
-    expect(contentText(message.content)).toContain('[System supervisor observation batch: 1 records]')
+    expect(observationContentText(message.content)).toContain('[System supervisor observation batch: 1 records]')
   })
 
   it('folds a synthetic dropped notice into the header when records were lost', () => {
     const message = buildObservationMessage([record(1)], 3)
-    const text = contentText(message.content)
+    const text = observationContentText(message.content)
     expect(text).toContain('[System supervisor observation batch: 1 records, 3 dropped]')
     expect(text).toContain('[observation overflow: 3 older records dropped since the previous batch]')
   })

@@ -10,11 +10,11 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import type { CallId as CallIdType, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { CallId, LlmAdapter } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import SubagentRuntime from '../src/index.ts'
-import type { SupervisorAuthority } from '../src/index.ts'
+import type { SupervisorFollowupCapability } from '../src/index.ts'
 
 type Script = ConstructorParameters<typeof MockAdapter>[0]
 
@@ -61,7 +61,11 @@ async function setupWith(adapter: LlmAdapter) {
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['mock'], adapter)
   const parent = ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
-  return { ctx, parent }
+  const supervisorHandle = await ctx.agents.create({
+    sessionId: SessionId('supervisor'),
+    agentOptions: { provider: 'mock', model: 'mock' },
+  })
+  return { ctx, parent, supervisor: supervisorHandle.agent, supervisorHandle }
 }
 
 async function setup(script: Script) {
@@ -92,22 +96,13 @@ function userTexts(events: readonly SessionEvent[]): string[] {
     : [])
 }
 
-function supervisorSource(senderSessionId: SessionId, commandId: CallIdType) {
-  return { kind: 'supervisor' as const, form: 'relay' as const, senderSessionId, commandId }
-}
-
-function followupSupervisor(
-  ctx: Context,
-  authority: SupervisorAuthority,
+function sendSupervisorFollowup(
+  capability: SupervisorFollowupCapability,
   childId: SessionId,
   content: ReturnType<typeof message>,
   signal: AbortSignal = testSignal,
-  commandId = CallId('cmd-1'),
 ) {
-  return ctx.subagents.followupSupervisor(authority, childId, content, {
-    source: supervisorSource(SessionId('supervisor'), commandId),
-    signal,
-  })
+  return capability.followup(childId, content, { signal })
 }
 
 /** Wait until a child's Activation is gone, i.e. its handle finished disposal. */
@@ -134,40 +129,50 @@ function settlementSenders(agent: Agent): SessionId[] {
 }
 
 describe('SubagentRuntime supervisor follow-up', () => {
-  it('mints distinct, unforgeable authority references', async () => {
-    const { ctx } = await setup([])
-    const first = ctx.subagents.mintSupervisorAuthority()
-    const second = ctx.subagents.mintSupervisorAuthority()
+  it('binds distinct capabilities only to an exact live Supervisor Agent', async () => {
+    const { ctx, supervisor } = await setup([])
+    const first = ctx.subagents.createSupervisorFollowup(supervisor)
+    const second = ctx.subagents.createSupervisorFollowup(supervisor)
     expect(first).not.toBe(second)
-    expect(first).toBeTypeOf('object')
-    expect(second).toBeTypeOf('object')
+
+    const stale = { id: supervisor.id } as Agent
+    expect(() => ctx.subagents.createSupervisorFollowup(stale)).toThrow('exact live Agent')
   })
 
-  it('revokes an authority reference for later deliveries', async () => {
-    const { ctx } = await setup([])
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    ctx.subagents.revokeSupervisorAuthority(authority)
-    await expect(followupSupervisor(ctx, authority, SessionId('missing'), message('revoked')))
+  it('rejects capability creation after manager-wide admission closes', async () => {
+    const { ctx, supervisor } = await setup([])
+    await drainManager(ctx)
+    expect(() => ctx.subagents.createSupervisorFollowup(supervisor))
+      .toThrow(expect.objectContaining({ code: 'DRAINING' }))
+  })
+
+  it('synchronously and idempotently revokes later deliveries', async () => {
+    const { ctx, supervisor } = await setup([])
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    capability.dispose()
+    capability.dispose()
+    await expect(sendSupervisorFollowup(capability, SessionId('missing'), message('revoked')))
       .rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
-  it('delivers to a live child under a minted authority, leaving settlement to the durable parent', async () => {
+  it('delivers with internally minted attribution and leaves settlement to the durable parent', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([
       { chunks: textResponse('first'), gate: releaseFirst.promise },
       { chunks: textResponse('second') },
       { chunks: textResponse('parent ack') },
     ])
-    const { ctx, parent } = await setupWith(adapter)
+    const { ctx, parent, supervisor } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
     const child = ctx.agents.get(started.childId)
     expect(child?.status).toBe('running')
 
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    const messageId = await followupSupervisor(ctx, authority, started.childId, message('supervisor command'))
-    expect(messageId).toBeTypeOf('string')
-    // Still the same Activation: the supervisor is not a parent and owns nothing.
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    const admission = await sendSupervisorFollowup(capability, started.childId, message('supervisor command'))
+    capability.dispose()
+    expect(admission.commandId).toBeTypeOf('string')
+    expect(admission.messageId).toBeTypeOf('string')
     expect(ctx.agents.get(started.childId)).toBe(child)
 
     releaseFirst.resolve(undefined)
@@ -175,8 +180,6 @@ describe('SubagentRuntime supervisor follow-up', () => {
 
     const loaded = await ctx.sessionPersistence.load(started.childId)
     expect(userTexts(loaded.events)).toEqual(['child task', 'supervisor command'])
-
-    // The supervisor command carried its own audit source into the child's log.
     const commanded = loaded.events.flatMap(event => event.type === 'user/message'
       && event.data.source.kind === 'supervisor'
       ? [event.data]
@@ -184,58 +187,45 @@ describe('SubagentRuntime supervisor follow-up', () => {
     expect(commanded?.source).toEqual({
       kind: 'supervisor',
       form: 'relay',
-      senderSessionId: SessionId('supervisor'),
-      commandId: 'cmd-1',
+      senderSessionId: supervisor.id,
+      commandId: admission.commandId,
     })
+    expect(commanded?.id).toBe(admission.messageId)
 
-    // Settlement still resolves to the durable parent, not the supervisor.
     await vi.waitFor(() => { expect(settlementSenders(parent)).toEqual([started.childId]) })
   })
 
-  it('rejects a forged or foreign authority', async () => {
-    const { ctx, parent } = await setup([textResponse('first')])
+  it('rejects a capability after its exact Supervisor Agent is replaced under the same id', async () => {
+    const releaseChild = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseChild.promise }])
+    const { ctx, parent, supervisor, supervisorHandle } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
-    const child = await vi.waitFor(() => {
-      const live = ctx.agents.get(started.childId)
-      expect(live).toBeDefined()
-      return live!
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const child = ctx.agents.get(started.childId)
+    expect(child).toBeDefined()
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+
+    await supervisorHandle.dispose()
+    const replacement = await ctx.agents.create({
+      sessionId: supervisor.id,
+      agentOptions: { provider: 'mock', model: 'mock' },
     })
-
-    // A forged object carrying no minted reference is rejected before admission.
-    await expect(followupSupervisor(ctx, {} as SupervisorAuthority, started.childId, message('forged')))
+    await expect(sendSupervisorFollowup(capability, started.childId, message('stale command')))
       .rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-
-    // A foreign authority minted by another runtime is a different reference.
-    const other = await setup([])
-    const foreign = other.ctx.subagents.mintSupervisorAuthority()
-    await expect(followupSupervisor(ctx, foreign, started.childId, message('foreign')))
-      .rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-
-    // The rejected deliveries never reached the child.
     expect(ctx.agents.get(started.childId)).toBe(child)
+    releaseChild.resolve(undefined)
+    await replacement.dispose()
   })
 
   it('rejects an absent or cold child', async () => {
-    const { ctx } = await setup([])
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    await expect(followupSupervisor(ctx, authority, SessionId('missing'), message('nowhere')))
+    const { ctx, supervisor } = await setup([])
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    await expect(sendSupervisorFollowup(capability, SessionId('missing'), message('nowhere')))
       .rejects.toMatchObject({ code: 'NOT_A_LIVE_CONTINUABLE' })
   })
 
-  it('rejects a non-supervisor command source before admission', async () => {
-    const { ctx, parent } = await setup([textResponse('first')])
-    const started = await ctx.subagents.startContinuable(startSpec(parent))
-    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeDefined() })
-
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    await expect(ctx.subagents.followupSupervisor(authority, started.childId, message('wrong source'), {
-      source: { kind: 'user' },
-      signal: testSignal,
-    })).rejects.toMatchObject({ code: 'INVALID_SOURCE' })
-  })
-
   it('rejects a child whose Activation is closing', async () => {
-    const { ctx, parent } = await setup([textResponse('first')])
+    const { ctx, parent, supervisor } = await setup([textResponse('first')])
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     const child = await vi.waitFor(() => {
       const live = ctx.agents.get(started.childId)
@@ -243,38 +233,51 @@ describe('SubagentRuntime supervisor follow-up', () => {
       return live!
     })
 
-    // Begin disposal directly so the resident-but-closing window is observable.
     const manager = (ctx.subagents as unknown as {
       continuations: { activations: Map<SessionId, { disposal: Promise<void> | undefined }> }
     }).continuations
     manager.activations.get(started.childId)!.disposal = Promise.resolve()
 
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    await expect(followupSupervisor(ctx, authority, started.childId, message('too late')))
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    await expect(sendSupervisorFollowup(capability, started.childId, message('too late')))
       .rejects.toMatchObject({ code: 'ACTIVATION_CLOSING' })
     expect(ctx.agents.get(started.childId)).toBe(child)
   })
 
   it('rejects admission once the manager is draining', async () => {
-    const { ctx, parent } = await setup([textResponse('done')])
+    const { ctx, parent, supervisor } = await setup([textResponse('done')])
     const started = await ctx.subagents.startContinuable(startSpec(parent))
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
     await waitNoActivation(ctx, started.childId)
     await drainManager(ctx)
 
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    await expect(followupSupervisor(ctx, authority, started.childId, message('too late')))
+    await expect(sendSupervisorFollowup(capability, started.childId, message('too late')))
       .rejects.toMatchObject({ code: 'DRAINING' })
+  })
+
+  it('rejects when capability disposal wins while follow-up waits on the child lock', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseFirst.promise }])
+    const { ctx, parent, supervisor } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    const pending = sendSupervisorFollowup(capability, started.childId, message('revoked command'))
+    capability.dispose()
+    await expect(pending).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    releaseFirst.resolve(undefined)
   })
 
   it('rejects when draining begins after the follow-up is queued on the child lock', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseFirst.promise }])
-    const { ctx, parent } = await setupWith(adapter)
+    const { ctx, parent, supervisor } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
 
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    const pending = followupSupervisor(ctx, authority, started.childId, message('raced command'))
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    const pending = sendSupervisorFollowup(capability, started.childId, message('raced command'))
     // `drain()` closes admission synchronously before its first await, so this
     // flips the cutoff while the follow-up's child-lock critical section is
     // still queued — the in-lock re-check must reject it rather than admit.
@@ -285,7 +288,7 @@ describe('SubagentRuntime supervisor follow-up', () => {
   })
 
   it('rejects an aborted signal before admission', async () => {
-    const { ctx, parent } = await setup([textResponse('first')])
+    const { ctx, parent, supervisor } = await setup([textResponse('first')])
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     const child = await vi.waitFor(() => {
       const live = ctx.agents.get(started.childId)
@@ -295,8 +298,8 @@ describe('SubagentRuntime supervisor follow-up', () => {
 
     const controller = new AbortController()
     controller.abort()
-    const authority = ctx.subagents.mintSupervisorAuthority()
-    await expect(followupSupervisor(ctx, authority, started.childId, message('aborted'), controller.signal))
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    await expect(sendSupervisorFollowup(capability, started.childId, message('aborted'), controller.signal))
       .rejects.toThrow()
     expect(ctx.agents.get(started.childId)).toBe(child)
   })

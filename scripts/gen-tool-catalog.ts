@@ -576,13 +576,21 @@ const TOOL_PACKAGES: ToolPackage[] = [
       await ctx.plugin(SessionStore)
       await ctx.plugin(AgentRegistry)
       await ctx.plugin(SubagentRuntime)
-      const authority = ctx.subagents.mintSupervisorAuthority()
       const session = ctx.sessions.create(SessionId('tool-catalog-supervisor'))
       const agent = { id: session.id, session } as Agent
+      ctx.agents.register(agent)
+      const supervisorFollowup = ctx.subagents.createSupervisorFollowup(agent)
+      ctx.effect(() => () => { supervisorFollowup.dispose() })
       await mountCatalogChildScope(ctx, (childCtx) => {
         const isSupervisorActive = (): boolean => true
         SystemSupervisor.registerDirectoryTool(ctx, childCtx, agent.id, isSupervisorActive)
-        SystemSupervisor.registerSupervisorCommandTool(ctx, childCtx, agent.id, authority, isSupervisorActive)
+        SystemSupervisor.registerSupervisorCommandTool(
+          ctx,
+          childCtx,
+          agent.id,
+          () => supervisorFollowup,
+          isSupervisorActive,
+        )
       }, agent, ['tools'])
     },
     scope: ctx => catalogChildScopes.get(ctx) as Agent,

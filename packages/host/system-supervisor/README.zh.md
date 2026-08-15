@@ -8,11 +8,11 @@
 
 该目录会有意把每个所列会话的绝对 `cwd` 与由日志推导的 `title` 发送给 Supervisor Session 所配置的模型提供方；这不会授予这些字段之外的文件或日志访问权。必须结合 `origin` 解释 `parentSession`：当 `origin === 'subagent'` 时，它是持久的 subagent 直接父边；否则它可能描述 fork 血缘，而不是工作者树边。
 
-`supervisor_send_message` 向另一个存活会话发送一条下一轮命令。唤醒发送仍开放的存活普通 Agent 通过自身 inbox 接收；基于会话的 subagent 则经过 supervisor continuation 准入，并且必须是存活的 continuable subagent。冷会话、one-shot subagent、正在关闭的目标以及 Supervisor Session 自身都会被拒绝且绝不恢复。准入成功会持久插入一条带标识的 inbox 消息，其来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`，其中 `commandId` 是 Supervisor 的工具调用 id；目标领取该消息时，同一消息成为其 `user/message`。工具在插入后返回，不等待目标回答。目标之后的取消仍可能丢弃尚未领取的工作，因此要用目标 turn 结束后才返回的终态文本确认执行。
+`supervisor_send_message` 向另一个存活会话发送一条下一轮命令。唤醒发送仍开放的存活普通 Agent 通过自身 inbox 接收；基于会话的 subagent 则经过绑定到确切 Supervisor Agent 的 continuation capability，并且必须是存活的 continuable subagent。冷会话、one-shot subagent、正在关闭的目标以及 Supervisor Session 自身都会被拒绝且绝不恢复。准入成功会持久插入一条带标识的 inbox 消息，其来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`；普通 Agent 路径使用 Supervisor 工具调用 id，而 continuation manager 会在内部铸造 continuable child 的 command id 与来源。目标领取该消息时，同一消息成为其 `user/message`。工具在插入后返回，不等待目标回答。目标之后的取消仍可能丢弃尚未领取的工作，因此要用目标 turn 结束后才返回的终态文本确认执行。
 
-目标保留既有的 sandbox、approval、文件系统、生命周期与 settlement 策略。Supervisor 命令不能扩大权威、取得父级所有权、重定向 settlement，也不能绕过 `approval=never` 决定。命令本身被观察选择排除以防回声。后续仅含文本的 assistant 回答会在其成功或达到 token 上限的 turn ending 提交时变为可观察；中间 assistant 工具调用步骤不会被报告为完成。
+目标保留既有的 sandbox、approval、文件系统、生命周期与 settlement 策略。Supervisor 命令不能扩大权威、取得父级所有权、重定向 settlement，也不能绕过 `approval=never` 决定。命令本身被观察选择排除以防回声。后续 assistant 回答只会在其成功或达到 token 上限的 turn ending 提交时贡献可见文本；中间 assistant 工具调用步骤不会被报告为完成，任何被观察 user 或 assistant 消息中的 reasoning block 都绝不会被中继。
 
-监督者身份由 Host 持有且持久，不通过日志标记或 preset 自证。首次使用时，运行时铸造一个 UUID，把它持久化进 `system-supervisor` settings 段，并以该精确 id 创建会话。之后启动时，只有当持久 header 仍记录保留的 Supervisor 工作区、`system-supervisor` preset、无 fork 或 subagent 血缘以及顶层委派深度时才会恢复；否则启动失败且不会挂载 Agent。创建与恢复都不会启动 turn——只有用户消息或真实观察批次才会唤醒 Supervisor。
+监督者身份由 Host 持有且持久，不通过日志标记或 preset 自证。首次使用时，运行时铸造一个 UUID，把它持久化进 `system-supervisor` settings 段，并以该精确 id 创建会话。之后启动时，只有当持久 header 仍记录保留的 Supervisor 工作区、`system-supervisor` preset、无 fork 或 subagent 血缘以及顶层委派深度时才会恢复；否则启动失败且不会挂载 Agent。应用根结构性持有 Agent handle，因此 plugin effect teardown 不会与其有序释放竞争。owner unload 会同步关闭根工作以及命令与观察准入，即使 Agent 创建仍处于 pending；随后由单一 teardown 事务按 child-first 顺序 drain Supervisor 的 continuable descendants、等待启动收束、dispose 延迟返回或已发布的 handle，并保留彼此独立的清理失败。创建与恢复都不会启动 turn——只有用户消息或真实观察批次才会唤醒 Supervisor。
 
 该功能**默认关闭**（`enabled: false`）。关闭时插件不挂载运行时、不创建会话，也不注入工具，因此普通会话行为保持不变。
 
@@ -40,7 +40,7 @@ Supervisor 使用部署的默认模型路由。如果没有默认路由，请在
 | `maxPendingRecords` | `512` | 丢弃最旧记录前的中继积压上限。 |
 | `minDeliveryIntervalMs` | `1000` | 两次观察投递之间的最小毫秒间隔。 |
 
-观察选择覆盖其他会话中来源为 human、coordinator、subagent-report 与 subagent-settled 的 `user/message`、在已提交 `turn/end` 上选取的终态文本 assistant 回答，以及 `goal/change` 状态变更。中间 assistant 工具调用步骤、仅含 reasoning 的输出、流式 chunk、工具事件、合成 plugin 上下文、Supervisor 命令、Supervisor Session 自身以及 Team Manager 观察镜像都会被排除。中继按每个会话的序列号去重，在溢出时丢弃最旧记录，并在下一次投递中报告丢弃数量。
+观察选择覆盖其他会话中来源为 human、coordinator、subagent-report 与 subagent-settled 的 `user/message`、在已提交 `turn/end` 上选取的终态可见文本 assistant 回答，以及 `goal/change` 状态变更。所有 reasoning block、中间 assistant 工具调用步骤、流式 chunk、工具事件、合成 plugin 上下文、Supervisor 命令、Supervisor Session 自身以及 Team Manager 观察镜像都会被排除。中继按每个会话的序列号去重，在溢出时丢弃最旧记录，并在下一次投递中报告丢弃数量。
 
 ## 模型体验
 
