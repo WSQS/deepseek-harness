@@ -62,6 +62,12 @@ async function setup(
   deferPlugin = false,
   route: 'mock' | 'provider-only' | 'none' = 'mock',
   beforePlugin?: (ctx: Context) => Promise<void> | void,
+  adapterScript: ConstructorParameters<typeof MockAdapter>[0] = [
+    textResponse('ack'),
+    textResponse('ack'),
+    textResponse('ack'),
+    textResponse('ack'),
+  ],
 ): Promise<Bench> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -71,7 +77,7 @@ async function setup(
   await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot })
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(SubagentRuntime)
-  const adapter = new MockAdapter([textResponse('ack'), textResponse('ack'), textResponse('ack'), textResponse('ack')])
+  const adapter = new MockAdapter(adapterScript)
   ctx.llm.registerAdapter(['mock'], adapter)
   // The preset roster is mocked: this package owns the runtime, while the
   // shipped preset itself is composed under the real Web roster elsewhere.
@@ -476,6 +482,59 @@ describe('system supervisor', () => {
     } finally {
       drainSpy.mockRestore()
       cancelSpy.mockRestore()
+      removeProvider()
+    }
+  })
+
+  it('recovers descendant cancellation after reentrant Session publication', async () => {
+    const bench = await setup({}, undefined, undefined, false, 'mock', undefined, ['hang'])
+    const sup = await supervisor(bench)
+    const removeProvider = registerContinuableTestProvider(bench.ctx)
+    let removeObserver: () => void = () => {}
+    try {
+      const started = await bench.ctx.subagents.startContinuable({
+        provider: 'supervisor-test',
+        label: 'reentrant cutoff child',
+        request: {
+          prompt: [{ type: 'text', text: 'stay running' }],
+          parent: sup,
+        },
+        signal: new AbortController().signal,
+      })
+      const child = await vi.waitFor(() => {
+        const found = bench.ctx.agents.get(started.childId)
+        expect(found).toBeDefined()
+        expect(found!.status).toBe('running')
+        return found!
+      })
+      child.followup(createUserMessage({
+        content: [{ type: 'text', text: 'queued before owner cutoff' }],
+        source: { kind: 'user' },
+      }))
+      expect(child.inbox.nextTurn).toHaveLength(1)
+
+      let disposal: Promise<void> | undefined
+      removeObserver = bench.ctx.on('session/event', (session, event) => {
+        if (session !== child.session || event.type !== 'agent/inbox/spliced') return
+        const triggersCutoff = event.data.inserted.some(message => message.content.some(block =>
+          block.type === 'text' && block.text === 'trigger owner cutoff',
+        ))
+        if (triggersCutoff) disposal = bench.pluginFiber!.dispose()
+      })
+      expect(() => {
+        child.followup(createUserMessage({
+          content: [{ type: 'text', text: 'trigger owner cutoff' }],
+          source: { kind: 'user' },
+        }))
+      }).not.toThrow()
+
+      const pendingDisposal = disposal
+      expect(pendingDisposal).toBeDefined()
+      await pendingDisposal
+      expect(bench.ctx.agents.get(started.childId) === undefined).toBe(true)
+      expect(bench.ctx.agents.get(sup.id) === undefined).toBe(true)
+    } finally {
+      removeObserver()
       removeProvider()
     }
   })

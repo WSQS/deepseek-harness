@@ -1323,6 +1323,33 @@ describe('continuable review regressions', () => {
     expect(ends[0]!.stopReason).toBe('error')
   })
 
+  it('releases after repeated inbox-clearing cancellation failures', async () => {
+    const hold = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('answer'), gate: hold.promise }])
+    const { ctx, parent } = await setupWith(adapter)
+    parkParent(ctx, parent)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const child = ctx.agents.get(started.childId)!
+    const cancel = child.cancel.bind(child)
+    const keepInbox: boolean[] = []
+    vi.spyOn(child, 'cancel').mockImplementation((cause, options) => {
+      keepInbox.push(options?.keepInbox ?? false)
+      if (keepInbox.length < 3) throw new Error(`cancel attempt ${String(keepInbox.length)} failed`)
+      cancel(cause, options)
+    })
+
+    const drained = drainManager(ctx)
+    await vi.waitFor(() => { expect(keepInbox).toEqual([false, false, true]) })
+    hold.resolve(undefined)
+    const failure = await drained.catch((error: unknown) => error)
+
+    expect(failure).toMatchObject({ code: 'ACTIVATION_TEARDOWN_FAILED' })
+    expect(String(failure)).toContain('cancel attempt 1 failed')
+    expect(String(failure)).toContain('cancel attempt 2 failed')
+    expect(ctx.agents.get(started.childId)).toBeUndefined()
+  })
+
   it('reports a pre-disposal teardown failure on the terminal edge', async () => {
     const hold = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('answer'), gate: hold.promise }])

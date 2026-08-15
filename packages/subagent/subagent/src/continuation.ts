@@ -1491,23 +1491,43 @@ export class SubagentContinuationManager {
   }
 
   /**
-   * Propagate stop synchronously, then finish the child-first release.
+   * Propagate stop synchronously when inbox clearing can append safely, then
+   * finish the child-first release. A reentrant Session publication retries
+   * cancellation after that synchronous publication closes.
    * @param activation - the Activation whose disposal transaction is installed.
    * @returns once the handle and ownership edge are released.
    */
   private async finishDisposal(activation: Activation): Promise<void> {
     this.wake(activation)
     const { childId } = activation
-    // Stop top-down before the first await. Slow descendant cleanup may delay
-    // release, but it cannot let this ancestor continue model or tool work.
-    activation.handle.agent.cancel({ kind: 'parent' })
+    const failures: SubagentError[] = []
+    // Stop top-down before the first await in the ordinary path. A scoped drain
+    // can start from a Session observer, where clearing this Agent's pending
+    // inbox would reenter the Session append that is still being published.
+    try {
+      activation.handle.agent.cancel({ kind: 'parent' })
+    } catch (initialError: unknown) {
+      await Promise.resolve()
+      try {
+        activation.handle.agent.cancel({ kind: 'parent' })
+      } catch (retryError: unknown) {
+        // The concrete Agent's keep-inbox path performs no Session append, so it
+        // can still stop the driver after both durable-clear attempts failed.
+        activation.handle.agent.cancel({ kind: 'parent' }, { keepInbox: true })
+        const reasons = [initialError, retryError]
+        failures.push(new SubagentError(
+          `subagent "${childId}" activation cancellation failed: ${reasons.map(reason => errorChain(reason)).join('; ')}`,
+          'ACTIVATION_TEARDOWN_FAILED',
+          { cause: new AggregateError(reasons) },
+        ))
+      }
+    }
     const idle = activation.handle.agent.whenIdle()
     const children = [...activation.ownedChildren]
       .map(child => this.activations.get(child))
       .filter((child): child is Activation => child !== undefined)
     const childDisposals = children.map(child => this.dispose(child))
 
-    const failures: SubagentError[] = []
     try {
       // Release remains child-first even though cancellation propagated
       // top-down: every owned child completes before this handle is removed.

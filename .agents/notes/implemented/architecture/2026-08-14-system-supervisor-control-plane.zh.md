@@ -63,7 +63,7 @@ Supervisor Session 的持久日志、goal 与 todo 状态仍是当前协调记�
 
 ## 验证
 
-- `packages/host/system-supervisor/tests/` 证明首次使用与重启身份、持久 header 重定向拒绝、启动拒绝与启动／dispose 回滚、`agent/session-start` 前的 capability／根捕获、延迟发布截止与后代 drain、Supervisor 持有的 continuable descendant teardown、终态输出选择、经真实 provider request 验证的全部 reasoning block 排除、有界观察、完整目录渲染、scope 工具、精确调用方检查、直接 Agent 投递与绑定 capability 的 subagent 路由。
+- `packages/host/system-supervisor/tests/` 证明首次使用与重启身份、持久 header 重定向拒绝、启动拒绝与启动／dispose 回滚、`agent/session-start` 前的 capability／根捕获、延迟发布截止与后代 drain、Session 发布期间可重入截止的恢复、Supervisor 持有的 continuable descendant teardown、终态输出选择、经真实 provider request 验证的全部 reasoning block 排除、有界观察、完整目录渲染、scope 工具、精确调用方检查、直接 Agent 投递与绑定 capability 的 subagent 路由。
 - `packages/subagent/subagent/tests/supervisor-followup.spec.ts` 证明确切 Agent capability 绑定、同步撤销、同 id 陈旧替换拒绝、原子存活 continuation 准入、在被占用 child 锁之后由调用方中止和 capability 撤销触发的立即结算、废弃槽位的 FIFO 健康与零准入、内部来源构造及持久 parent 的 settlement 所有权。
 - `apps/cli/tests/web-agent-presets.e2e.ts` 证明 preset 提供行为但不授予 Host 专属工具。
 - `apps/web/tests/system-supervisor-flow.snapshot.ts` 以 keyless 方式启动已发布 Web Loader 组合，并快照普通 Agent 与真实 continuable child 两条命令路由，包括运行时铸造的 continuation command 身份、在线 Activation 准入、FIFO 下一轮执行、持久 parent settlement、turn 完成后的终态观察，以及 Supervisor 日志与 provider request 对 reasoning 的排除。

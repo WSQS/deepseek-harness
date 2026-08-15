@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-08-14-system-supervisor-control-plane.md
-2026-08-14-system-supervisor-control-plane.md: b6da6800eb599f0ec6a19d8ba8fab488401979b7
-2026-08-14-system-supervisor-control-plane.zh.md: b5cf6eadf697f18682fe677a2d96cbfffc6f6c38
+2026-08-14-system-supervisor-control-plane.md: 2482dc68815a57a46254a20a8ef0809a9657f0d2
+2026-08-14-system-supervisor-control-plane.zh.md: 330f2b90696ae7abb8f1cebaff82ee20fd143fbf
