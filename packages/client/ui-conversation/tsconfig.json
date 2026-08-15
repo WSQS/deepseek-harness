@@ -51,6 +51,9 @@
       "path": "../../llm/token-meter"
     },
     {
+      "path": "../../llm/llm"
+    },
+    {
       "path": "../../llm/llm-retry"
     },
     {

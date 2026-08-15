@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CallId,
   createAssistantMessage,
@@ -6,6 +6,7 @@ import {
   createUserMessage,
   freezeMessage,
   MessageId,
+  randomUuid,
 } from '@deepseek-ai/dsh-llm'
 
 describe('message construction', () => {
@@ -31,6 +32,37 @@ describe('message construction', () => {
     expect(() => {
       (message.content[0] as { text: string }).text = 'observer mutation'
     }).toThrow()
+  })
+
+  it('mints identity without secure-context randomUUID', () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues(bytes: Uint8Array) {
+        return bytes.fill(0)
+      },
+    })
+    try {
+      const message = createUserMessage({
+        content: [{ type: 'text', text: 'insecure origin' }],
+        source: { kind: 'user' },
+      })
+      expect(message.id).toBe('00000000-0000-4000-8000-000000000000')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves entropy outside the UUID version and variant bits', () => {
+    vi.stubGlobal('crypto', {
+      getRandomValues(bytes: Uint8Array) {
+        bytes.set(Uint8Array.from({ length: 16 }, (_, index) => index))
+        return bytes
+      },
+    })
+    try {
+      expect(randomUuid()).toBe('00010203-0405-4607-8809-0a0b0c0d0e0f')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('freezes an existing identity without minting a replacement', () => {
