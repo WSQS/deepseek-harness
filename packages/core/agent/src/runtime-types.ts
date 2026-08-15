@@ -78,7 +78,8 @@ export interface Agent {
   /**
    * Clear queued and steering work — unless `keepInbox` — and abort the active
    * turn or between-turn task. The first cause wins for that activity. With no
-   * active activity, cancellation is a no-op and does not arm later work.
+   * active activity, it aborts nothing and does not arm later work. A `disposed`
+   * cause also closes later inbox sends before returning.
    * @param cause - the stable caller intent carried by the active operation signal.
    * @param options - cancellation options; `keepInbox` preserves pending work.
    */

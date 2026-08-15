@@ -1,0 +1,88 @@
+{
+  "childIdentity": {
+    "id": "{{childSessionId}}",
+    "origin": "subagent",
+    "parentSession": "{{parentSessionId}}",
+    "delegationDepth": 1,
+    "agentPreset": "standard"
+  },
+  "childDescriptor": {
+    "version": 2,
+    "mode": "continuable",
+    "provider": "spawn",
+    "label": "Loader-composed continuable child",
+    "agentProvider": "supervisor-test",
+    "agentModel": "supervisor-test"
+  },
+  "supervisorTools": [
+    "supervisor_list_sessions",
+    "supervisor_send_message"
+  ],
+  "parentSupervisorTools": [],
+  "childSupervisorTools": [],
+  "commandResult": "supervisor command {{runtimeCommandId}} queued as target message {{messageId}} for session {{childSessionId}}'s next turn",
+  "runtimeMinting": {
+    "toolCallId": "supervisor-flow-continuable-command",
+    "commandId": "{{runtimeCommandId}}",
+    "commandIdDiffersFromToolCall": true,
+    "messageId": "{{messageId}}",
+    "senderSessionId": "{{supervisorSessionId}}"
+  },
+  "liveActivationAdmission": {
+    "sameAgentBeforeRelease": true,
+    "statusBeforeRelease": "running",
+    "queue": "nextTurn",
+    "durableInsertion": true
+  },
+  "childClaimedCommand": {
+    "messageId": "{{messageId}}",
+    "content": [
+      {
+        "type": "text",
+        "text": "complete the continuable supervisor command"
+      }
+    ],
+    "source": {
+      "kind": "supervisor",
+      "form": "relay",
+      "senderSessionId": "{{supervisorSessionId}}",
+      "commandId": "{{runtimeCommandId}}"
+    }
+  },
+  "childUserMessages": [
+    "initial continuable child activity",
+    "complete the continuable supervisor command"
+  ],
+  "childAssistantMessages": [
+    "CONTINUABLE_INITIAL_COMPLETE",
+    "CONTINUABLE_COMMAND_COMPLETE"
+  ],
+  "activationDisposed": true,
+  "parentSettlement": {
+    "text": "Background subagent {{childSessionId}} finished and will do no further work unless you send it more.\nIts closing message:\nCONTINUABLE_COMMAND_COMPLETE",
+    "source": {
+      "kind": "subagent-settled",
+      "form": "notice",
+      "summary": "Background subagent {{childSessionId}} finished and will do no further work unless you send it more.",
+      "senderSessionId": "{{childSessionId}}"
+    },
+    "providerExecuted": true,
+    "assistantMessages": [
+      "CONTINUABLE_PARENT_SETTLEMENT_ACK"
+    ]
+  },
+  "supervisorObservedCompletion": true,
+  "supervisorCompletionObservation": "[System supervisor observation batch: 1 records]\n\n[assistant-final {{childSessionId}} turn 2 #{{seq}} completed]\nCONTINUABLE_COMMAND_COMPLETE",
+  "durableSupervisorToolEvents": [
+    {
+      "type": "tool/call",
+      "callId": "supervisor-flow-continuable-command",
+      "name": "supervisor_send_message"
+    },
+    {
+      "type": "tool/result",
+      "callId": "supervisor-flow-continuable-command",
+      "isError": false
+    }
+  ]
+}

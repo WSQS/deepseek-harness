@@ -787,6 +787,36 @@ export interface Config {
 
 来源：[`packages/host/frontend-static/src/index.ts:28`](../packages/host/frontend-static/src/index.ts)
 
+<a id="deepseek-aidsh-host-system-supervisor"></a>
+
+## `@deepseek-ai/dsh-host-system-supervisor`
+
+需要：`agents` · `sessions` · `settings` · `sessionPersistence` · `agentPresets` · `subagents`
+
+```ts config-catalog
+/** Plugin configuration. */
+export interface Config {
+  /** Master switch; false (the default) leaves the default mode untouched. */
+  enabled?: boolean
+  /** Optional provider route; pair it with {@link model}, or the deployment default is used. */
+  provider?: string
+  /** Optional model id; pair it with {@link provider}, or the deployment default is used. */
+  model?: string
+  /** Flush as soon as this many observations accumulate. */
+  maxBatchSize?: number
+  /** Flush no later than this many milliseconds after the first observation. */
+  maxBatchMs?: number
+  /** Per-observation excerpt character budget. */
+  maxObservationChars?: number
+  /** Upper bound on queued, undelivered observation records before overflow. */
+  maxPendingRecords?: number
+  /** Minimum time between consecutive relay deliveries. */
+  minDeliveryIntervalMs?: number
+}
+```
+
+来源：[`packages/host/system-supervisor/src/index.ts:111`](../packages/host/system-supervisor/src/index.ts)
+
 <a id="deepseek-aidsh-host-webserver"></a>
 
 ## `@deepseek-ai/dsh-host-webserver`

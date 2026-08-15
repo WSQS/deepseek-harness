@@ -60,7 +60,9 @@ import type {
   SubagentFollowupOptions,
   SubagentInterruptAuthority,
   SubagentReportOptions,
+  SupervisorFollowupCapability,
 } from './continuation.ts'
+import { installManagerModeRelay } from './manager-mode.ts'
 import SubagentActivationSetupRegistry from './activation-setup-registry.ts'
 import type { ContinuableSetupContribution } from './activation-setup-registry.ts'
 import { listChildren as listSubagentChildren, listDescendants as listSubagentDescendants } from './list-children.ts'
@@ -111,6 +113,11 @@ export {
 } from './child-agent.ts'
 export type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 export type {
+  ManagerModeMarker,
+  ManagerObservationMessageSource,
+  ManagerObservedMessageKind,
+} from './manager-mode.ts'
+export type {
   ContinuableStart,
   ContinuableStartSpec,
   CoordinatorMessageSource,
@@ -120,6 +127,10 @@ export type {
   SubagentReportMessageSource,
   SubagentReportOptions,
   SubagentSettledMessageSource,
+  SupervisorCommandMessageSource,
+  SupervisorFollowupAdmission,
+  SupervisorFollowupCapability,
+  SupervisorFollowupOptions,
 } from './continuation.ts'
 export type { ContinuableSetupContribution } from './activation-setup-registry.ts'
 export type { SubagentDescendantListEntry, SubagentListEntry } from './list-children.ts'
@@ -189,6 +200,7 @@ export class SubagentRuntime extends Service {
         observeActivation: (provider, childId, parent) => this.observeActivation(provider, childId, parent),
       }, this.setupRegistry)
       this.continuations = manager
+      installManagerModeRelay(childCtx)
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */
         if (this.continuations === manager) this.continuations = undefined
@@ -235,6 +247,19 @@ export class SubagentRuntime extends Service {
     options: SubagentFollowupOptions,
   ): Promise<MessageId> {
     return this.requireContinuations().followup(parent, childId, content, options)
+  }
+
+  /**
+   * Bind a revocable continuable-child follow-up capability to one exact live
+   * Supervisor Agent. The capability constructs durable sender attribution and
+   * command correlation internally, and the owning Host disposes it before the
+   * Supervisor Agent.
+   * @param supervisor - exact live Supervisor Agent authorized to issue commands.
+   * @returns the bound follow-up capability.
+   * @throws when continuation services are unavailable, draining, or the exact Agent is not live.
+   */
+  createSupervisorFollowup(supervisor: Agent): SupervisorFollowupCapability {
+    return this.requireContinuations().createSupervisorFollowup(supervisor)
   }
 
   /**

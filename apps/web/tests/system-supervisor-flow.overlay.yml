@@ -1,0 +1,11 @@
+# Opt the shipped Host row into the keyless System Supervisor flow while keeping
+# the product default disabled. The route is supplied by the test at the LLM boundary.
+- id: system-supervisor
+  config:
+    enabled: true
+    provider: supervisor-test
+    model: supervisor-test
+    maxBatchSize: 1
+    maxBatchMs: 1
+    maxPendingRecords: 20
+    minDeliveryIntervalMs: 1

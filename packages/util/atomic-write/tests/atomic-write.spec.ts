@@ -1,12 +1,34 @@
 import { lstat, mkdir, mkdtemp, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { withFileLock, writeFileAtomic } from '../src/index.ts'
+
+const renameControl = vi.hoisted(() => ({ attempts: 0, remainingFailures: 0 }))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    async rename(oldPath: string, newPath: string): Promise<void> {
+      renameControl.attempts++
+      if (renameControl.remainingFailures > 0) {
+        renameControl.remainingFailures--
+        throw Object.assign(new Error(`injected rename contention for ${newPath}`), { code: 'EPERM' })
+      }
+      await actual.rename(oldPath, newPath)
+    },
+  }
+})
 
 async function scratch(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'dsh-atomic-write-'))
 }
+
+beforeEach(() => {
+  renameControl.attempts = 0
+  renameControl.remainingFailures = 0
+})
 
 describe('writeFileAtomic', () => {
   it('creates the file and its parents with exactly the stated mode', async () => {
@@ -24,6 +46,19 @@ describe('writeFileAtomic', () => {
     await writeFileAtomic(target, 'new', { mode: 0o600 })
     expect(await readFile(target, 'utf8')).toBe('new')
     if (process.platform !== 'win32') expect((await stat(target)).mode & 0o777).toBe(0o600)
+  })
+
+  it('retries transient destination-handle contention before committing', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'doc.yaml')
+    await writeFile(target, 'old')
+    renameControl.remainingFailures = 2
+
+    await writeFileAtomic(target, 'new', { mode: 0o600 })
+
+    expect(renameControl.attempts).toBe(3)
+    expect(await readFile(target, 'utf8')).toBe('new')
+    expect((await readdir(dir)).filter(entry => entry.includes('.tmp'))).toEqual([])
   })
 
   it('replaces a symlinked target itself without writing through to the referent', async () => {

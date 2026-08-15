@@ -218,8 +218,8 @@ describe('Agent.cancel()', () => {
     expect(agent.inbox.nextTurn).toHaveLength(0)
   })
 
-  it('does not latch a wake landing after disposal begins', async () => {
-    const adapter = new MockAdapter(['hang-slow', textResponse('late reply')])
+  it('rejects every inbox send after disposal begins', async () => {
+    const adapter = new MockAdapter(['hang-slow'])
     const ctx = await harness(adapter)
     const handle = await ctx.agents.create({
       sessionId: SessionId('dispose-window-wake'),
@@ -230,11 +230,20 @@ describe('Agent.cancel()', () => {
     send(agent, 'active')
     await new Promise(resolve => setTimeout(resolve, 30))
 
-    // Dispose cancels with `{ kind: 'disposed' }`; a wake landing in the
-    // abort-to-idle window must not latch, so `whenIdle()` does not wait on
-    // a model turn over the session being torn down.
     const disposal = handle.dispose()
-    setTimeout(() => { send(agent, 'late wake') }, 10)
+    const rejected = createUserMessage({
+      content: [{ type: 'text', text: 'rejected waking input' }],
+      source: { kind: 'user' },
+    })
+    expect(() => { agent.followup(rejected) }).toThrow('does not accept input')
+    expect(agent.inbox.nextTurn).not.toContainEqual(rejected)
+
+    const injected = createUserMessage({
+      content: [{ type: 'text', text: 'rejected non-waking input' }],
+      source: { kind: 'plugin', plugin: 'test' },
+    })
+    expect(() => { agent.inject(injected) }).toThrow('does not accept input')
+    expect(agent.inbox.nextStep).not.toContainEqual(injected)
     await disposal
 
     expect(adapter.requests).toHaveLength(1)

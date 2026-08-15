@@ -39,6 +39,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`, `web_search` | `ctx.tools`, `ctx.web`, `ctx.systemPrompt` | `tool/call`, `tool/result` | - | web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps. |
+| `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions`, `supervisor_send_message` | `ctx.tools`, `ctx.sessionQuery (directory execution time)`, `ctx.workspaceRegistry (directory execution time)`, `ctx.agents (execution time)`, `ctx.subagents (command admission)` | `tool/call`, `tool/result`, `target agent/inbox/spliced on command acceptance`, `target user/message when the command is claimed` | - | Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution fails closed outside that session. The directory is read-only. The command tool admits only live ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, and preserves the target's sandbox, approval, filesystem, lifecycle, and settlement policy. |
 
 <a id="deepseek-aidsh-tool-ask-user"></a>
 
@@ -1871,3 +1872,48 @@ Search the web for current information. Returns an optional summary answer and a
 Source: [`packages/web/tool-web/src/index.ts`](../packages/web/tool-web/src/index.ts)
 
 web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps.
+
+<a id="deepseek-aidsh-host-system-supervisor"></a>
+
+## `@deepseek-ai/dsh-host-system-supervisor`
+
+### `supervisor_list_sessions`
+
+List every session across all workspaces of this Host — live and persisted, top-level and subagent — as a bounded, deterministically ordered directory. Use it to discover the sessions and agents you can observe and coordinate. It is strictly read-only: it never resumes, wakes, or writes any subject session, and it reads no session beyond its title. Each row carries id, optional title, cwd, parentSession, origin, and agentPreset, creation time, live/persisted flags, agent status (running, idle, or absent), and archived state. A parentSession is the direct subagent parent only when origin is subagent; otherwise it may denote fork lineage. The result also reports total and whether the bound truncated the page.
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+Source: [`packages/host/system-supervisor/src/directory-tool.ts`](../packages/host/system-supervisor/src/directory-tool.ts)
+
+### `supervisor_send_message`
+
+Send a Host-authorized command to another live session as its next FIFO turn. Supported targets are live ordinary Agents whose waking admission remains open (including top-level and forked sessions), plus live continuable subagents. A command sent while the target is working waits for its current turn to finish, so it does not steer work already underway. Cold sessions, one-shot subagents, closing targets, and the Supervisor Session itself are rejected and never resumed. Acceptance means durable inbox insertion, not execution: later target cancellation can discard unclaimed work. It returns command and target message ids; a terminal visible-text answer arrives through the observation stream only after the target turn ends, while intermediate assistant tool-call steps are not completion observations. A failure means the message was not delivered. Observation never relays reasoning blocks. The target keeps its existing sandbox, approval, filesystem, lifecycle, and settlement policy.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "target_session_id": {
+      "type": "string",
+      "description": "Session id of the live Agent that should receive the next-turn command."
+    },
+    "message": {
+      "type": "string",
+      "description": "Command content to deliver to the target session."
+    }
+  },
+  "required": [
+    "target_session_id",
+    "message"
+  ]
+}
+```
+
+Source: [`packages/host/system-supervisor/src/command-tool.ts`](../packages/host/system-supervisor/src/command-tool.ts)
+
+Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution fails closed outside that session. The directory is read-only. The command tool admits only live ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, and preserves the target's sandbox, approval, filesystem, lifecycle, and settlement policy.

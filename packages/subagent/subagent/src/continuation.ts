@@ -30,7 +30,13 @@ import type {
   AgentSetupCommit,
   CreateAgentOptions,
 } from '@deepseek-ai/dsh-agent'
-import { boundContextSummary, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import {
+  boundContextSummary,
+  CallId,
+  createUserMessage,
+  errorChain,
+  visibleCrossSessionText,
+} from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -89,12 +95,71 @@ export interface SubagentSettledMessageSource {
   readonly senderSessionId: SessionId
 }
 
+/**
+ * Durable attribution for a Host supervisor's follow-up command to one live
+ * continuable child. Distinct from {@link CoordinatorMessageSource}: the
+ * supervisor is not the child's parent, so the source names the supervisor
+ * session and the durable command id for audit correlation.
+ */
+export interface SupervisorCommandMessageSource {
+  readonly kind: 'supervisor'
+  /** A message another agent addressed to this one (`relay` context form). */
+  readonly form: 'relay'
+  /** Session id of the system supervisor session issuing the command. */
+  readonly senderSessionId: SessionId
+  /**
+   * Durable correlation id assigned by the admitting command path. The child
+   * inbox does not deduplicate by it, so it does not make delivery idempotent.
+   */
+  readonly commandId: CallId
+}
+
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     coordinator: CoordinatorMessageSource
     'subagent-report': SubagentReportMessageSource
     'subagent-settled': SubagentSettledMessageSource
+    supervisor: SupervisorCommandMessageSource
   }
+}
+
+/** Caller-owned cancellation for one Supervisor follow-up admission. */
+export interface SupervisorFollowupOptions {
+  /**
+   * Cancellation owns the operation only until inbox insertion. An abort while
+   * queued rejects promptly; the retained FIFO slot later performs no admission.
+   */
+  readonly signal: AbortSignal
+}
+
+/** Identities minted and returned when a continuable child accepts one Supervisor command. */
+export interface SupervisorFollowupAdmission {
+  /** Runtime-minted durable command correlation id. */
+  readonly commandId: CallId
+  /** Stable id of the accepted target inbox message. */
+  readonly messageId: MessageId
+}
+
+/**
+ * Revocable continuable-child command capability bound to one exact live
+ * Supervisor Agent. The capability supplies durable attribution internally;
+ * callers can neither choose the sender session nor forge command correlation.
+ */
+export interface SupervisorFollowupCapability {
+  /**
+   * Deliver one later FIFO turn to a resident, non-closing continuable child.
+   * @param childId - the live continuable child's durable session id.
+   * @param content - user-role content to deliver.
+   * @param options - caller cancellation through inbox acceptance; queued aborts reject promptly.
+   * @returns the accepted command and message identities.
+   */
+  followup(
+    childId: SessionId,
+    content: ContentBlock[],
+    options: SupervisorFollowupOptions,
+  ): Promise<SupervisorFollowupAdmission>
+  /** Synchronously close later admission and reject queued callers; idempotent. */
+  dispose(): void
 }
 
 /** Deployment scheduling policy for accepted child reports. */
@@ -341,6 +406,52 @@ class ChildLock {
 }
 
 /**
+ * Convert an unknown follow-up failure to the Error rejection API.
+ * @param reason - failure value supplied by a signal or Promise.
+ * @param message - fallback message for a non-Error value.
+ * @returns the original Error, or a wrapped non-Error value.
+ */
+function followupError(reason: unknown, message: string): Error {
+  return reason instanceof Error ? reason : new Error(message, { cause: reason })
+}
+
+/**
+ * Settle a caller on abort while its FIFO operation is still waiting. Once the
+ * synchronous critical section starts, inbox admission owns the outcome and a
+ * later abort cannot turn an accepted message into a reported failure.
+ * @param operation - queued FIFO operation that remains observed after abort.
+ * @param signal - combined caller and capability lifetime cancellation.
+ * @param hasEntered - whether the synchronous critical section has started.
+ * @returns the operation result, or an early rejection while it is still queued.
+ */
+function raceQueuedAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  hasEntered: () => boolean,
+): Promise<T> {
+  if (signal.aborted && !hasEntered()) {
+    void operation.catch(() => undefined)
+    return Promise.reject(followupError(signal.reason, 'Supervisor follow-up aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      if (!hasEntered()) reject(followupError(signal.reason, 'Supervisor follow-up aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    operation.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(followupError(error, 'Supervisor follow-up admission failed'))
+      },
+    )
+  })
+}
+
+/**
  * The continuable-subagent orchestration service behind `ctx.subagents`. Tool
  * schema and host adapters are consumers of this one contract; foreground
  * one-shot delegation keeps calling `ctx.subagents.start()` and never enters
@@ -505,6 +616,95 @@ export class SubagentContinuationManager {
   }
 
   /**
+   * Bind one revocable follow-up capability to an exact live Supervisor Agent.
+   * The returned capability constructs its sender attribution and command id
+   * internally. Only a resident, non-closing continuable child is addressable;
+   * absent or cold children fail closed and settlement remains owned by the
+   * child's durable direct parent.
+   * @param supervisor - exact live Supervisor Agent authorized to issue commands.
+   * @returns a capability the Supervisor Host owns and disposes before the Agent.
+   * @throws when the manager is draining or the exact Agent is not live.
+   */
+  createSupervisorFollowup(supervisor: Agent): SupervisorFollowupCapability {
+    if (this.draining) {
+      throw new SubagentError(
+        'continuable subagents are draining; Supervisor follow-up is unavailable',
+        'DRAINING',
+      )
+    }
+    if (this.ctx.agents.get(supervisor.id) !== supervisor) {
+      throw new SubagentError(
+        'Supervisor follow-up requires an exact live Agent',
+        'UNAUTHORIZED',
+      )
+    }
+
+    let active = true
+    const lifetime = new AbortController()
+    const revoked = (): SubagentError => new SubagentError(
+      'Supervisor follow-up requires its exact live capability owner',
+      'UNAUTHORIZED',
+    )
+    return {
+      followup: (childId, content, options) => {
+        const operationSignal = AbortSignal.any([options.signal, lifetime.signal])
+        let entered = false
+        const queued = this.locks.run(childId, () => {
+          entered = true
+          operationSignal.throwIfAborted()
+          if (!active || this.ctx.agents.get(supervisor.id) !== supervisor) {
+            throw new SubagentError(
+              `supervisor follow-up to "${childId}" requires its exact live capability owner`,
+              'UNAUTHORIZED',
+            )
+          }
+          // Re-check the manager cutoff inside the child lock so a drain that
+          // starts while this operation is queued rejects before admission.
+          if (this.draining) {
+            throw new SubagentError(
+              'continuable subagents are draining; the operation was not admitted',
+              'DRAINING',
+            )
+          }
+          const activation = this.activations.get(childId)
+          if (activation === undefined) {
+            throw new SubagentError(
+              `subagent "${childId}" is not a live continuable child`,
+              'NOT_A_LIVE_CONTINUABLE',
+            )
+          }
+          if (activation.disposal !== undefined) {
+            throw new SubagentError(
+              `subagent "${childId}" activation is being disposed; the message was not accepted`,
+              'ACTIVATION_CLOSING',
+            )
+          }
+          const commandId = CallId(randomUUID())
+          const message = createUserMessage({
+            content,
+            source: {
+              kind: 'supervisor',
+              form: 'relay',
+              senderSessionId: supervisor.id,
+              commandId,
+            },
+          })
+          const messageId = this.admitWaking(activation, message.id, () => {
+            activation.handle.agent.followup(message)
+          })
+          return Promise.resolve({ commandId, messageId })
+        })
+        return raceQueuedAbort(queued, operationSignal, () => entered)
+      },
+      dispose: () => {
+        if (!active) return
+        active = false
+        lifetime.abort(revoked())
+      },
+    }
+  }
+
+  /**
    * Interrupt one live continuable child's current turn. Admission is
    * synchronous and the effect is asynchronous: this authorizes the caller,
    * requests `Agent.cancel(cause, { keepInbox: true })` on the target, and
@@ -579,17 +779,18 @@ export class SubagentContinuationManager {
    * @throws {SubagentError} when the sender is unauthorized, the parent is not
    *   live, or continuation admission is closing.
    */
-  // oxlint-disable-next-line typescript/require-await -- keep rejection semantics without yielding during admission
-  async reportFrom(
+  reportFrom(
     child: Agent,
     content: ContentBlock[],
     options: SubagentReportOptions,
   ): Promise<MessageId> {
-    options.signal.throwIfAborted()
-    this.assertAdmitting(child)
-    const activation = this.authorizeReporter(child)
-    const parent = this.resolveReportParent(child)
-    return this.deliverReport(activation, parent, content, options.delivery)
+    return new Promise((resolve) => {
+      options.signal.throwIfAborted()
+      this.assertAdmitting(child)
+      const activation = this.authorizeReporter(child)
+      const parent = this.resolveReportParent(child)
+      resolve(this.deliverReport(activation, parent, content, options.delivery))
+    })
   }
 
   /** Authorize only the exact Agent of one resident Activation. */
@@ -1290,23 +1491,43 @@ export class SubagentContinuationManager {
   }
 
   /**
-   * Propagate stop synchronously, then finish the child-first release.
+   * Propagate stop synchronously when inbox clearing can append safely, then
+   * finish the child-first release. A reentrant Session publication retries
+   * cancellation after that synchronous publication closes.
    * @param activation - the Activation whose disposal transaction is installed.
    * @returns once the handle and ownership edge are released.
    */
   private async finishDisposal(activation: Activation): Promise<void> {
     this.wake(activation)
     const { childId } = activation
-    // Stop top-down before the first await. Slow descendant cleanup may delay
-    // release, but it cannot let this ancestor continue model or tool work.
-    activation.handle.agent.cancel({ kind: 'parent' })
+    const failures: SubagentError[] = []
+    // Stop top-down before the first await in the ordinary path. A scoped drain
+    // can start from a Session observer, where clearing this Agent's pending
+    // inbox would reenter the Session append that is still being published.
+    try {
+      activation.handle.agent.cancel({ kind: 'parent' })
+    } catch (initialError: unknown) {
+      await Promise.resolve()
+      try {
+        activation.handle.agent.cancel({ kind: 'parent' })
+      } catch (retryError: unknown) {
+        // The concrete Agent's keep-inbox path performs no Session append, so it
+        // can still stop the driver after both durable-clear attempts failed.
+        activation.handle.agent.cancel({ kind: 'parent' }, { keepInbox: true })
+        const reasons = [initialError, retryError]
+        failures.push(new SubagentError(
+          `subagent "${childId}" activation cancellation failed: ${reasons.map(reason => errorChain(reason)).join('; ')}`,
+          'ACTIVATION_TEARDOWN_FAILED',
+          { cause: new AggregateError(reasons) },
+        ))
+      }
+    }
     const idle = activation.handle.agent.whenIdle()
     const children = [...activation.ownedChildren]
       .map(child => this.activations.get(child))
       .filter((child): child is Activation => child !== undefined)
     const childDisposals = children.map(child => this.dispose(child))
 
-    const failures: SubagentError[] = []
     try {
       // Release remains child-first even though cancellation propagated
       // top-down: every owned child completes before this handle is removed.
@@ -1386,8 +1607,10 @@ export class SubagentContinuationManager {
    * need it — a token ceiling, a model failure, cancellation, teardown — are
    * exactly the ones where the child never got to choose. A materialization
    * rolled back before its first acceptance stays silent, since the caller was
-   * told that child was not established. A parent that is no longer live is not
-   * an error; the child's own Session remains the durable record either way.
+   * told that child was not established. Closing content is projected to visible
+   * text and coarse markers; reasoning and tool results remain in the child.
+   * A parent that is no longer live is not an error; the child's own Session
+   * remains the durable record either way.
    * A parent whose own lineage is already closing receives the notice without a
    * wake, because teardown is not a reason to start a turn.
    *
@@ -1403,12 +1626,16 @@ export class SubagentContinuationManager {
       const parent = this.ctx.agents.get(activation.parentSession)
       if (parent === undefined) return
       const summary = settlementSummary(activation.childId, terminal.stopReason)
+      const visibleOutput = terminal.output === undefined ? '' : visibleCrossSessionText(terminal.output)
       const message = createUserMessage({
         content: [
           { type: 'text' as const, text: summary },
-          ...terminal.output === undefined
+          ...visibleOutput === ''
             ? [{ type: 'text' as const, text: 'It left no closing message.' }]
-            : [{ type: 'text' as const, text: 'Its closing message:' }, ...terminal.output],
+            : [
+              { type: 'text' as const, text: 'Its closing message:' },
+              { type: 'text' as const, text: visibleOutput },
+            ],
         ],
         source: {
           kind: 'subagent-settled' as const,

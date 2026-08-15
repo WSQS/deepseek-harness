@@ -187,7 +187,7 @@ describe('the shipped Web composition', () => {
   it('supplies both shipped presets, and only those, from the system root', async () => {
     const listed = await ctx.agentPresets.list()
 
-    expect(listed.map(preset => preset.id).sort()).toEqual(['code', 'cordis', 'minimal', 'standard'])
+    expect(listed.map(preset => preset.id).sort()).toEqual(['code', 'cordis', 'minimal', 'standard', 'system-supervisor'])
     expect(listed.every(preset => preset.trust === 'system')).toBe(true)
     expect(ctx.agentPresets.defaultId).toBe('standard')
   })
@@ -279,6 +279,53 @@ describe('the shipped Web composition', () => {
       const scoped = (await ctx.skills.list({ scope: handle.agent })).map(skill => skill.name)
       expect(scoped).toContain('editing-cordis-compositions')
       expect((await ctx.skills.list()).map(skill => skill.name)).not.toContain('editing-cordis-compositions')
+    } finally {
+      await handle.dispose()
+    }
+  })
+
+  it('composes the system-supervisor agent with the standard catalog and a non-self-marking behavior section', async () => {
+    const standard = await ctx.agents.create({
+      sessionId: SessionId('preset-supervisor-standard'),
+      setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+    })
+    const handle = await ctx.agents.create({
+      sessionId: SessionId('preset-supervisor'),
+      setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'system-supervisor').then(() => undefined),
+    })
+    try {
+      // The preset adds behavior, not authority: its catalog is exactly the
+      // standard one, while Host-only supervisor tools remain absent.
+      expect(toolNames(ctx, handle.agent)).toEqual(toolNames(ctx, standard.agent))
+
+      // The behavior section registers exactly once, ordered after the persona.
+      const assembly = await ctx.systemPrompt.assemble({ scope: handle.agent })
+      const supervisorSections = assembly.sections.filter(section => section.name === 'mode:supervisor')
+      expect(supervisorSections).toHaveLength(1)
+      expect(supervisorSections[0]?.text ?? '').toContain('supervisor_send_message')
+      expect(supervisorSections[0]?.text ?? '').toContain('bounded committed-activity signals')
+      expect(supervisorSections[0]?.text ?? '').toContain('When the Host has NOT designated this session')
+      const sectionNames = assembly.sections.map(section => section.name)
+      expect(sectionNames.indexOf('mode:supervisor')).toBeGreaterThan(sectionNames.indexOf('deployment:persona'))
+
+      // The preset never self-marks: no identity event lands in the session log.
+      const identityEvents = handle.agent.session.events.filter(event =>
+        event.type === 'subagent/manager-mode' || event.type.startsWith('supervisor/'))
+      expect(identityEvents).toEqual([])
+    } finally {
+      await handle.dispose()
+      await standard.dispose()
+    }
+  })
+
+  it('keeps the system-supervisor behavior section out of `standard`', async () => {
+    const handle = await ctx.agents.create({
+      sessionId: SessionId('preset-standard-no-supervisor'),
+      setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+    })
+    try {
+      const assembly = await ctx.systemPrompt.assemble({ scope: handle.agent })
+      expect(assembly.sections.some(section => section.name === 'mode:supervisor')).toBe(false)
     } finally {
       await handle.dispose()
     }

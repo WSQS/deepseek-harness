@@ -94,6 +94,14 @@
     - id: plugin-inventory
       name: '@deepseek-ai/dsh-host-plugin-inventory'
 
+    # Host-owned system supervisor: one dedicated AI Supervisor Session plus a
+    # read-only, bounded observation relay over every live session. Default off;
+    # a deployment opts in by overriding `enabled` to true in a later layer.
+    - id: system-supervisor
+      name: '@deepseek-ai/dsh-host-system-supervisor'
+      config:
+        enabled: false
+
     # The API gateway: the transport-agnostic dispatch face every client shape
     # shares. The base layer's agent-default-model service owns the default model.
     - id: api-gateway

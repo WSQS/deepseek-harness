@@ -14,6 +14,32 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
+const RENAME_RETRY_INITIAL_MS = 20
+const RENAME_RETRY_MAX_MS = 200
+const RENAME_RETRY_TIMEOUT_MS = 2_000
+
+/** Whether rename failed because another process temporarily retains a file handle. */
+function isTransientRenameError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'EACCES' || code === 'EBUSY' || code === 'EPERM'
+}
+
+/** Rename one prepared sibling, retrying only transient handle-contention failures. */
+async function commitRename(temp: string, filename: string): Promise<void> {
+  const deadline = Date.now() + RENAME_RETRY_TIMEOUT_MS
+  let delay = RENAME_RETRY_INITIAL_MS
+  for (;;) {
+    try {
+      await rename(temp, filename)
+      return
+    } catch (error) {
+      if (!isTransientRenameError(error) || Date.now() >= deadline) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, delay))
+    delay = Math.min(delay * 2, RENAME_RETRY_MAX_MS)
+  }
+}
+
 /**
  * Filesystem options for {@link writeFileAtomic}; `mode` is required so the
  * permission decision stays visible at every call site.
@@ -40,8 +66,9 @@ export interface WriteFileAtomicOptions {
  * rename, so replacing a wider-permission file narrows it without a chmod
  * race. The rename also replaces a symlinked target itself instead of writing
  * through to its referent, and the same-directory sibling keeps the rename on
- * one filesystem. On any failure the temp file is removed and the failure
- * rethrown. Crash durability (fsync) is out of scope.
+ * one filesystem. Rename retries transient `EACCES`, `EBUSY`, and `EPERM`
+ * handle contention for a bounded interval; on terminal failure the temp file
+ * is removed and the failure rethrown. Crash durability (fsync) is out of scope.
  * @param filename - final path receiving the content.
  * @param content - complete next file content.
  * @param options - permission bits for the replacement inode.
@@ -56,7 +83,7 @@ export async function writeFileAtomic(filename: string, content: string, options
   const temp = `${filename}.${randomBytes(6).toString('hex')}.tmp`
   try {
     await writeFile(temp, content, { mode: options.mode, flag: 'wx' })
-    await rename(temp, filename)
+    await commitRename(temp, filename)
   } catch (error) {
     await rm(temp, { force: true })
     throw error

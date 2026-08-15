@@ -63,6 +63,7 @@ import * as ToolWeb from '@deepseek-ai/dsh-tool-web'
 import VmWorkflowEngine from '@deepseek-ai/dsh-workflow-worker-thread'
 import * as ToolRalph from '@deepseek-ai/dsh-tool-ralph'
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow'
+import * as SystemSupervisor from '@deepseek-ai/dsh-host-system-supervisor'
 import { githubSlug } from './verify-md-links.ts'
 
 /** Attachment seam marker that makes the attachments-conditional `read_image` schema harvestable. */
@@ -550,6 +551,56 @@ const TOOL_PACKAGES: ToolPackage[] = [
     },
     note:
       'web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps.',
+  },
+  {
+    pkg: '@deepseek-ai/dsh-host-system-supervisor',
+    dir: 'system-supervisor',
+    source: {
+      supervisor_list_sessions: 'packages/host/system-supervisor/src/directory-tool.ts',
+      supervisor_send_message: 'packages/host/system-supervisor/src/command-tool.ts',
+    },
+    requires: [
+      'ctx.tools',
+      'ctx.sessionQuery (directory execution time)',
+      'ctx.workspaceRegistry (directory execution time)',
+      'ctx.agents (execution time)',
+      'ctx.subagents (command admission)',
+    ],
+    writes: [
+      'tool/call',
+      'tool/result',
+      'target agent/inbox/spliced on command acceptance',
+      'target user/message when the command is claimed',
+    ],
+    async mount(ctx) {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(AgentRegistry)
+      await ctx.plugin(SubagentRuntime)
+      const session = ctx.sessions.create(SessionId('tool-catalog-supervisor'))
+      const agent = { id: session.id, session } as Agent
+      ctx.agents.register(agent)
+      const supervisorFollowup = ctx.subagents.createSupervisorFollowup(agent)
+      ctx.effect(() => () => { supervisorFollowup.dispose() })
+      await mountCatalogChildScope(ctx, (childCtx) => {
+        const isSupervisorActive = (): boolean => true
+        SystemSupervisor.registerDirectoryTool(ctx, childCtx, agent.id, isSupervisorActive)
+        SystemSupervisor.registerSupervisorCommandTool(
+          ctx,
+          childCtx,
+          agent.id,
+          () => supervisorFollowup,
+          isSupervisorActive,
+        )
+      }, agent, ['tools'])
+    },
+    scope: ctx => catalogChildScopes.get(ctx) as Agent,
+    note:
+      'Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is '
+      + 'part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution '
+      + 'fails closed outside that session. The directory is read-only. The command tool admits only live '
+      + 'ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, '
+      + 'and preserves the '
+      + 'target\'s sandbox, approval, filesystem, lifecycle, and settlement policy.',
   },
 ]
 
