@@ -30,7 +30,13 @@ import type {
   AgentSetupCommit,
   CreateAgentOptions,
 } from '@deepseek-ai/dsh-agent'
-import { boundContextSummary, CallId, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
+import {
+  boundContextSummary,
+  CallId,
+  createUserMessage,
+  errorChain,
+  visibleCrossSessionText,
+} from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -119,7 +125,10 @@ declare module '@deepseek-ai/dsh-llm' {
 
 /** Caller-owned cancellation for one Supervisor follow-up admission. */
 export interface SupervisorFollowupOptions {
-  /** Cancellation owns the operation only until inbox insertion. */
+  /**
+   * Cancellation owns the operation only until inbox insertion. An abort while
+   * queued rejects promptly; the retained FIFO slot later performs no admission.
+   */
   readonly signal: AbortSignal
 }
 
@@ -141,7 +150,7 @@ export interface SupervisorFollowupCapability {
    * Deliver one later FIFO turn to a resident, non-closing continuable child.
    * @param childId - the live continuable child's durable session id.
    * @param content - user-role content to deliver.
-   * @param options - caller cancellation through inbox acceptance.
+   * @param options - caller cancellation through inbox acceptance; queued aborts reject promptly.
    * @returns the accepted command and message identities.
    */
   followup(
@@ -149,7 +158,7 @@ export interface SupervisorFollowupCapability {
     content: ContentBlock[],
     options: SupervisorFollowupOptions,
   ): Promise<SupervisorFollowupAdmission>
-  /** Synchronously and idempotently close further admission. */
+  /** Synchronously close later admission and reject queued callers; idempotent. */
   dispose(): void
 }
 
@@ -397,6 +406,52 @@ class ChildLock {
 }
 
 /**
+ * Convert an unknown follow-up failure to the Error rejection API.
+ * @param reason - failure value supplied by a signal or Promise.
+ * @param message - fallback message for a non-Error value.
+ * @returns the original Error, or a wrapped non-Error value.
+ */
+function followupError(reason: unknown, message: string): Error {
+  return reason instanceof Error ? reason : new Error(message, { cause: reason })
+}
+
+/**
+ * Settle a caller on abort while its FIFO operation is still waiting. Once the
+ * synchronous critical section starts, inbox admission owns the outcome and a
+ * later abort cannot turn an accepted message into a reported failure.
+ * @param operation - queued FIFO operation that remains observed after abort.
+ * @param signal - combined caller and capability lifetime cancellation.
+ * @param hasEntered - whether the synchronous critical section has started.
+ * @returns the operation result, or an early rejection while it is still queued.
+ */
+function raceQueuedAbort<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  hasEntered: () => boolean,
+): Promise<T> {
+  if (signal.aborted && !hasEntered()) {
+    void operation.catch(() => undefined)
+    return Promise.reject(followupError(signal.reason, 'Supervisor follow-up aborted'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      if (!hasEntered()) reject(followupError(signal.reason, 'Supervisor follow-up aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    operation.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(followupError(error, 'Supervisor follow-up admission failed'))
+      },
+    )
+  })
+}
+
+/**
  * The continuable-subagent orchestration service behind `ctx.subagents`. Tool
  * schema and host adapters are consumers of this one contract; foreground
  * one-shot delegation keeps calling `ctx.subagents.start()` and never enters
@@ -585,10 +640,18 @@ export class SubagentContinuationManager {
     }
 
     let active = true
+    const lifetime = new AbortController()
+    const revoked = (): SubagentError => new SubagentError(
+      'Supervisor follow-up requires its exact live capability owner',
+      'UNAUTHORIZED',
+    )
     return {
       followup: (childId, content, options) => {
-        return this.locks.run(childId, () => {
-          options.signal.throwIfAborted()
+        const operationSignal = AbortSignal.any([options.signal, lifetime.signal])
+        let entered = false
+        const queued = this.locks.run(childId, () => {
+          entered = true
+          operationSignal.throwIfAborted()
           if (!active || this.ctx.agents.get(supervisor.id) !== supervisor) {
             throw new SubagentError(
               `supervisor follow-up to "${childId}" requires its exact live capability owner`,
@@ -631,9 +694,12 @@ export class SubagentContinuationManager {
           })
           return Promise.resolve({ commandId, messageId })
         })
+        return raceQueuedAbort(queued, operationSignal, () => entered)
       },
       dispose: () => {
+        if (!active) return
         active = false
+        lifetime.abort(revoked())
       },
     }
   }
@@ -1521,8 +1587,10 @@ export class SubagentContinuationManager {
    * need it — a token ceiling, a model failure, cancellation, teardown — are
    * exactly the ones where the child never got to choose. A materialization
    * rolled back before its first acceptance stays silent, since the caller was
-   * told that child was not established. A parent that is no longer live is not
-   * an error; the child's own Session remains the durable record either way.
+   * told that child was not established. Closing content is projected to visible
+   * text and coarse markers; reasoning and tool results remain in the child.
+   * A parent that is no longer live is not an error; the child's own Session
+   * remains the durable record either way.
    * A parent whose own lineage is already closing receives the notice without a
    * wake, because teardown is not a reason to start a turn.
    *
@@ -1538,12 +1606,16 @@ export class SubagentContinuationManager {
       const parent = this.ctx.agents.get(activation.parentSession)
       if (parent === undefined) return
       const summary = settlementSummary(activation.childId, terminal.stopReason)
+      const visibleOutput = terminal.output === undefined ? '' : visibleCrossSessionText(terminal.output)
       const message = createUserMessage({
         content: [
           { type: 'text' as const, text: summary },
-          ...terminal.output === undefined
+          ...visibleOutput === ''
             ? [{ type: 'text' as const, text: 'It left no closing message.' }]
-            : [{ type: 'text' as const, text: 'Its closing message:' }, ...terminal.output],
+            : [
+              { type: 'text' as const, text: 'Its closing message:' },
+              { type: 'text' as const, text: visibleOutput },
+            ],
         ],
         source: {
           kind: 'subagent-settled' as const,

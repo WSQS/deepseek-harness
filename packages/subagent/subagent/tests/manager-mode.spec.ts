@@ -7,10 +7,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import {
+  CallId,
   createUserMessage,
   LlmAdapter,
 } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, MessageSource, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, MessageSource, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
 import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -42,9 +43,13 @@ afterEach(async () => {
 })
 
 /** Append one committed user-role message to exercise the post-commit relay. */
-function appendMessage(session: Session, source: MessageSource, text: string): void {
+function appendMessage(
+  session: Session,
+  source: MessageSource,
+  content: string | ContentBlock[],
+): void {
   session.append('user/message', createUserMessage({
-    content: [{ type: 'text', text }],
+    content: typeof content === 'string' ? [{ type: 'text', text: content }] : content,
     source,
   }), { surfaceOp: 'append' })
 }
@@ -245,6 +250,64 @@ describe('manager-mode descendant relay', () => {
       kind: 'subagent-report', form: 'relay', senderSessionId: worker.id,
     }, 'direct report already arrived')
     expect(observed).toHaveLength(5)
+  })
+
+  it('relays only visible content and keeps hidden payloads out of the manager request', async () => {
+    const { ctx, manager, worker, adapter } = await setupRelay()
+    const observed: UserMessage[] = []
+    ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+      if (agent === manager && message.source.kind === 'manager-observation') observed.push(message)
+    })
+    markManagerSession(manager.session)
+
+    appendMessage(worker.session, { kind: 'user' }, [
+      { type: 'text', text: 'visible request' },
+      { type: 'reasoning', text: 'private manager reasoning' },
+      {
+        type: 'tool-call',
+        id: CallId('private-call-id'),
+        name: 'read',
+        arguments: '{"path":"private.txt"}',
+      },
+      {
+        type: 'tool-result',
+        toolCallId: CallId('private-call-id'),
+        content: [{ type: 'text', text: 'private tool result' }],
+      },
+      { type: 'image', attachment: {} as never },
+    ])
+
+    await vi.waitFor(() => {
+      expect(observed).toHaveLength(1)
+      expect(adapter.requests.some(request => request.sessionId === manager.id)).toBe(true)
+    })
+    expect(observed[0]?.content).toEqual([
+      { type: 'text', text: `[Manager observation: the user messaged agent ${worker.id} directly.]\n` },
+      { type: 'text', text: 'visible request\n[tool-call read]\n[image]' },
+    ])
+    const managerLog = JSON.stringify(manager.session.events)
+    const providerRequests = JSON.stringify(adapter.requests)
+    for (const hidden of [
+      'private manager reasoning',
+      'private-call-id',
+      'private.txt',
+      'private tool result',
+    ]) {
+      expect(managerLog).not.toContain(hidden)
+      expect(providerRequests).not.toContain(hidden)
+    }
+
+    appendMessage(worker.session, { kind: 'user' }, [{ type: 'reasoning', text: 'reasoning only' }])
+    expect(observed).toHaveLength(1)
+
+    appendMessage(worker.session, {
+      kind: 'subagent-settled',
+      form: 'notice',
+      summary: 'runtime-authored settlement summary',
+      senderSessionId: SessionId('nested'),
+    }, [{ type: 'reasoning', text: 'private settlement reasoning' }])
+    expect(observed).toHaveLength(2)
+    expect(observed[1]?.content[1]).toEqual({ type: 'text', text: 'runtime-authored settlement summary' })
   })
 
   it('stops at a missing parent or a cyclic live lineage', async () => {

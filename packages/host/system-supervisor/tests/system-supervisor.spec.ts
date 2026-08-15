@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Fiber } from '@deepseek-ai/cordis'
+import type { AgentHandle } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { CallId, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -204,19 +205,20 @@ describe('system supervisor', () => {
     expect(bench.ctx.agents.list()).toHaveLength(0)
   })
 
-  it('reports both capability binding and handle rollback failures', async () => {
+  it('rejects and releases a factory handle that bypasses Agent publication', async () => {
+    const disposeHandle = vi.fn(async () => {})
     let restoreCreate: () => void = () => {}
-    const bench = await setup({}, undefined, undefined, true, 'mock', async (ctx) => {
-      await drainContinuations(ctx)
+    const bench = await setup({}, undefined, undefined, true, 'mock', (ctx) => {
       const spy = vi.spyOn(ctx.agents, 'create').mockResolvedValue({
         agent: { id: SessionId('unpublished-supervisor') } as never,
-        dispose: () => Promise.reject(new Error('synthetic handle rollback failure')),
+        dispose: disposeHandle,
       })
       restoreCreate = () => { spy.mockRestore() }
     })
     try {
       await expect(Promise.resolve(bench.pluginTask!)).rejects
-        .toThrow('system-supervisor follow-up binding failed and its handle rollback also failed')
+        .toThrow('published Agent was not captured with its follow-up capability')
+      expect(disposeHandle).toHaveBeenCalledTimes(1)
     } finally {
       restoreCreate()
     }
@@ -268,6 +270,50 @@ describe('system supervisor', () => {
     expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL)).toBeUndefined()
     expect(bench.ctx.tools.schemas().some(schema =>
       schema.name === SUPERVISOR_LIST_SESSIONS_TOOL || schema.name === SUPERVISOR_SEND_MESSAGE_TOOL)).toBe(false)
+  })
+
+  it('captures the root and binds command authority before agent/session-start', async () => {
+    let targetHandle: AgentHandle | undefined
+    let startupCommand: ReturnType<Context['tools']['execute']> | undefined
+    let observedAtStartup = false
+    await setup({}, undefined, undefined, false, 'mock', async (ctx) => {
+      targetHandle = await ctx.agents.create({
+        sessionId: SessionId('startup-target'),
+        agentOptions: { provider: 'mock', model: 'mock' },
+      })
+      const other = ctx.sessions.create(SessionId('startup-observed'))
+      ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+        if (agent.session.header.agentPreset === SystemSupervisor.SUPERVISOR_PRESET_ID
+          && message.source.kind === 'supervisor-observation') {
+          observedAtStartup = true
+        }
+      })
+      ctx.on('agent/session-start', ({ agent }) => {
+        if (agent.session.header.agentPreset !== SystemSupervisor.SUPERVISOR_PRESET_ID) return
+        expect(ctx.agents.get(agent.id)).toBe(agent)
+        startupCommand = ctx.tools.execute({
+          signal: new AbortController().signal,
+          callId: CallId('startup-command'),
+          name: SUPERVISOR_SEND_MESSAGE_TOOL,
+          arguments: {
+            target_session_id: targetHandle!.agent.id,
+            message: 'command from session-start',
+          },
+          agent,
+        })
+        other.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'observed during session-start' }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      })
+    })
+    try {
+      expect(startupCommand).toBeDefined()
+      await expect(startupCommand).resolves.toMatchObject({ isError: false })
+      await vi.waitFor(() => { expect(observedAtStartup).toBe(true) })
+    } finally {
+      await targetHandle?.dispose()
+    }
   })
 
   it('executes the command tool through the published exact-Agent capability', async () => {
@@ -506,23 +552,56 @@ describe('system supervisor', () => {
     }
   })
 
-  it('rolls back a handle whose startup finishes after plugin disposal begins', async () => {
+  it('cuts off and drains a root published after plugin disposal begins', async () => {
     const entered = Promise.withResolvers<undefined>()
     const release = Promise.withResolvers<undefined>()
+    let startupChild: Promise<unknown> | undefined
+    let removeProvider: () => void = () => {}
+    let restoreDrain: () => void = () => {}
+    const drainedRoots: SessionId[][] = []
     const bench = await setup({}, undefined, async () => {
       entered.resolve(undefined)
       await release.promise
-    }, true)
-    await entered.promise
+    }, true, 'mock', (ctx) => {
+      removeProvider = registerContinuableTestProvider(ctx)
+      const originalDrain = ctx.subagents.drainContinuableDescendants.bind(ctx.subagents)
+      const drainSpy = vi.spyOn(ctx.subagents, 'drainContinuableDescendants').mockImplementation((parents) => {
+        drainedRoots.push(parents.map(parent => parent.id))
+        return originalDrain(parents)
+      })
+      restoreDrain = () => { drainSpy.mockRestore() }
+      ctx.on('agent/session-start', ({ agent }) => {
+        if (agent.session.header.agentPreset !== SystemSupervisor.SUPERVISOR_PRESET_ID) return
+        startupChild = ctx.subagents.startContinuable({
+          provider: 'supervisor-test',
+          label: 'post-cutoff child',
+          request: {
+            prompt: [{ type: 'text', text: 'must not start' }],
+            parent: agent,
+          },
+          signal: new AbortController().signal,
+        })
+        void startupChild.catch(() => undefined)
+      })
+    })
+    try {
+      await entered.promise
+      const pluginOutcome = Promise.resolve(bench.pluginTask!).then(() => undefined, () => undefined)
+      const disposal = bench.pluginTask!.dispose()
+      release.resolve(undefined)
+      await Promise.all([pluginOutcome, disposal])
 
-    const pluginOutcome = Promise.resolve(bench.pluginTask!).then(() => undefined, () => undefined)
-    const disposal = bench.pluginTask!.dispose()
-    release.resolve(undefined)
-    await Promise.all([pluginOutcome, disposal])
-
-    expect(bench.ctx.agents.list()).toHaveLength(0)
-    expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL)).toBeUndefined()
-    expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL)).toBeUndefined()
+      expect(startupChild).toBeDefined()
+      await expect(startupChild).rejects.toMatchObject({ code: 'DRAINING' })
+      expect(drainedRoots).toHaveLength(1)
+      expect(drainedRoots[0]).toHaveLength(1)
+      expect(bench.ctx.agents.list()).toHaveLength(0)
+      expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL)).toBeUndefined()
+      expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL)).toBeUndefined()
+    } finally {
+      restoreDrain()
+      removeProvider()
+    }
   })
 
   it('restores the same supervisor session after a restart without auto-turning', async () => {

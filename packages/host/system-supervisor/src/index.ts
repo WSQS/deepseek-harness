@@ -198,6 +198,7 @@ class SupervisorRuntime {
   private readonly disposeOwnerSignal: () => void
   private supervisorFollowup: SupervisorFollowupCapability | undefined
   private closingAgent: Agent | undefined
+  private descendantDrain: Promise<void> | undefined
   private active = true
   private disposal: Promise<void> | undefined
   private startupSettled: Promise<void> = Promise.resolve()
@@ -239,32 +240,45 @@ class SupervisorRuntime {
     return operation
   }
 
-  /** Perform the one startup transaction, rolling back every resource that cannot be published. */
+  /** Perform the one startup transaction, retaining the handle published after setup. */
   private async startOnce(): Promise<void> {
     const sessionId = await this.loadOrCreateSupervisorId()
     const handle = await this.createOrResume(sessionId)
+    this.handle = handle
+    if (!this.active) return
+    if (this.agent !== handle.agent || this.supervisorFollowup === undefined) {
+      throw new Error('system-supervisor: published Agent was not captured with its follow-up capability')
+    }
+  }
+
+  /** Capture the exact published root and bind authority before `agent/session-start`. */
+  private publishRoot(agent: Agent): void {
     if (!this.active) {
-      await handle.dispose()
+      this.closePublishedRoot(agent)
       return
     }
-
-    let supervisorFollowup: SupervisorFollowupCapability
-    try {
-      supervisorFollowup = this.ctx.subagents.createSupervisorFollowup(handle.agent)
-    } catch (startupError: unknown) {
-      try {
-        await handle.dispose()
-      } catch (cleanupError: unknown) {
-        throw new AggregateError(
-          [startupError, cleanupError],
-          'system-supervisor follow-up binding failed and its handle rollback also failed',
-        )
-      }
-      throw startupError
+    /* v8 ignore next 3 -- AgentLoop announces this setup scope's exact Agent once. */
+    if (this.agent !== undefined || this.supervisorFollowup !== undefined) {
+      throw new Error('system-supervisor: runtime root was already published')
     }
+    const supervisorFollowup = this.ctx.subagents.createSupervisorFollowup(agent)
     this.supervisorFollowup = supervisorFollowup
-    this.agent = handle.agent
-    this.handle = handle
+    this.agent = agent
+  }
+
+  /** Stop one published root and open its descendant cutoff exactly once. */
+  private closePublishedRoot(agent: Agent): void {
+    /* v8 ignore next -- one dedicated runtime publishes one exact root. */
+    if (this.closingAgent === agent) return
+    /* v8 ignore next -- AgentLoop cannot publish a second root for this setup. */
+    if (this.closingAgent !== undefined) throw new Error('system-supervisor: multiple runtime roots entered teardown')
+    this.closingAgent = agent
+    agent.cancel({ kind: 'disposed' })
+    const descendantDrain = this.ctx.subagents.drainContinuableDescendants([agent])
+    this.descendantDrain = descendantDrain
+    // A root may publish after disposal has started and while startup is still
+    // settling; observe an early rejection until the teardown transaction joins it.
+    void descendantDrain.catch(() => undefined)
   }
 
   /** Close root work plus command and observation admission synchronously; repeated closure is a no-op. */
@@ -275,10 +289,7 @@ class SupervisorRuntime {
     this.agent = undefined
     this.supervisorFollowup?.dispose()
     this.supervisorFollowup = undefined
-    if (agent !== undefined) {
-      this.closingAgent = agent
-      agent.cancel({ kind: 'disposed' })
-    }
+    if (agent !== undefined) this.closePublishedRoot(agent)
   }
 
   /** Drain continuable descendants and dispose the live Supervisor handle; callers join one transaction. */
@@ -290,9 +301,7 @@ class SupervisorRuntime {
   /** Complete the one teardown transaction while preserving independent failures. */
   private async disposeOnce(): Promise<void> {
     const errors: unknown[] = []
-    const descendantDrain = this.closingAgent === undefined
-      ? undefined
-      : this.ctx.subagents.drainContinuableDescendants([this.closingAgent])
+    const descendantDrain = this.descendantDrain
     const disposers = [
       this.disposeOwnerSignal,
       this.disposeRelay,
@@ -382,8 +391,9 @@ class SupervisorRuntime {
     })
   }
 
-  /** Compose the dedicated session from its preset and install its Host-only tools. */
+  /** Compose the dedicated session, capture publication, and install its Host-only tools. */
   private async mountPreset(agentCtx: Context, presetId: string, sessionId: SessionId): Promise<void> {
+    agentCtx.on('agent/created', ({ agent }) => { this.publishRoot(agent) })
     await this.ctx.agentPresets.mount(agentCtx, presetId)
     const isSupervisorActive = (): boolean => this.active
     registerDirectoryTool(this.ctx, agentCtx, sessionId, isSupervisorActive)

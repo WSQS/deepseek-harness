@@ -14,3 +14,25 @@ export function contentHasImage(content: readonly ContentBlock[]): boolean {
   return content.some(block => block.type === 'image'
     || (block.type === 'tool-result' && contentHasImage(block.content)))
 }
+
+/**
+ * Reduce content crossing into another Session to visible text. Reasoning,
+ * tool-result payloads, tool-call arguments and image data stay in the source
+ * Session; tool names and image presence remain as coarse markers.
+ * @param content - typed content blocks from the source Session.
+ * @returns newline-separated visible text, or an empty string when none exists.
+ */
+export function visibleCrossSessionText(content: readonly ContentBlock[]): string {
+  const parts: string[] = []
+  for (const block of content) {
+    if (block.type === 'text') {
+      if (block.text.trim() !== '') parts.push(block.text)
+    } else if (block.type === 'tool-call') {
+      parts.push(`[tool-call ${block.name}]`)
+    } else if (block.type === 'image') {
+      parts.push('[image]')
+    }
+    // Reasoning, tool results, and merge-extended blocks fail closed.
+  }
+  return parts.join('\n').trim()
+}

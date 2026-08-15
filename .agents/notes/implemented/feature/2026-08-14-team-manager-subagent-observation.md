@@ -21,7 +21,7 @@ A deployment opts into team-manager observation through an agent-preset contribu
 - nested `{ kind: 'subagent-report' }` messages;
 - nested `{ kind: 'subagent-settled' }` messages.
 
-The copied message carries `{ kind: 'manager-observation', form: 'relay', senderSessionId, targetSessionId, observedKind }`, prepends one model-facing route line, and preserves the original content blocks. An idle manager receives it through `followup`; a running manager receives it through `steer`, so a concurrent batch joins the next step instead of opening one turn per observation.
+The copied message carries `{ kind: 'manager-observation', form: 'relay', senderSessionId, targetSessionId, observedKind }`, prepends one model-facing route line, and projects cross-session content to non-whitespace text, tool-name markers, and image-presence markers. Reasoning, tool results, tool-call arguments, image data, and unknown blocks remain in the descendant. Contentless ordinary messages are omitted; a contentless runtime-authored settlement retains its summary. An idle manager receives the observation through `followup`; a running manager receives it through `steer`, so a concurrent batch joins the next step instead of opening one turn per observation.
 
 Direct child reports and settlements already land in the root manager and therefore have no marked ancestor to relay through. Manager-origin coordinator messages are skipped, and `manager-observation` is outside the selected source set, so the relay cannot amplify itself. Ordinary sessions, unmarked roots, and the default presets keep their existing behavior.
 
@@ -44,7 +44,7 @@ A flat pool of manager-owned continuable children is the preferred topology. It 
 ## Consequences
 
 - A marked manager sees user-to-worker, non-manager agent-to-agent, and nested report/settlement traffic without polling every transcript.
-- The manager's token cost grows by each observed message plus one short route line; the change is append-only and preserves existing KV-cache prefixes.
+- The manager's token cost grows by each non-empty visible projection plus one short route line; the change is append-only and preserves existing KV-cache prefixes.
 - The relay requires a live marked manager and a live parent chain in one process. If the manager inbox accepts a copy but the process crashes before the manager claims and logs it, the observation may be lost while the descendant's original durable message remains.
 - No new control authority exists. A manager broadcasts by issuing one existing `send_message` call per direct worker, and nested cold delivery remains deferred.
-- Focused unit coverage pins marker inheritance, source selection, both scheduling paths, nearest-manager traversal, loop suppression, missing/cyclic ancestry, every route label, and persistence cold-recovery at 100% per-file coverage. A real Loader composition pins the committed-message path and listener disposal.
+- Focused unit coverage pins marker inheritance, source selection, visible projection and hidden-payload exclusion, contentless handling, both scheduling paths, nearest-manager traversal, loop suppression, missing/cyclic ancestry, every route label, and persistence cold-recovery at 100% per-file coverage. A real Loader composition pins the committed-message path and listener disposal.

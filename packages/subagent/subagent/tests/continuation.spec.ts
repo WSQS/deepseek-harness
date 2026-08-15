@@ -98,6 +98,27 @@ function message(text: string) {
   return [{ type: 'text' as const, text }]
 }
 
+/** One terminal response whose assistant message includes private reasoning. */
+function reasoningResponse(reasoning: string, text?: string): StreamChunk[] {
+  const chunks: StreamChunk[] = [
+    { type: 'block-start', index: 0, blockType: 'reasoning' },
+    { type: 'reasoning-delta', index: 0, text: reasoning },
+    { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } },
+  ]
+  if (text !== undefined) {
+    chunks.push(
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'text-delta', index: 1, text },
+      { type: 'block-end', index: 1, block: { type: 'text', text } },
+    )
+  }
+  chunks.push(
+    { type: 'usage', usage: { inputTokens: 10, outputTokens: 10 } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  )
+  return chunks
+}
+
 function hasUserText(events: readonly SessionEvent[], text: string): boolean {
   return events.some(event => event.type === 'user/message'
     && event.data.content.some(block => block.type === 'text' && block.text === text))
@@ -1541,6 +1562,48 @@ describe('continuable settlement delivery', () => {
     expect(notice.summary).toBe(
       `Background subagent ${started.childId} finished and will do no further work unless you send it more.`,
     )
+  })
+
+  it('keeps child reasoning out of the parent settlement log and provider request', async () => {
+    const secret = 'PRIVATE_CHILD_REASONING'
+    const { ctx, parent, adapter } = await setup([
+      reasoningResponse(secret, 'visible child answer'),
+      textResponse('parent ack'),
+    ])
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]?.text).toBe(
+      `Background subagent ${started.childId} finished and will do no further work unless you send it more.`
+      + '\nIts closing message:\nvisible child answer',
+    )
+    await vi.waitFor(() => {
+      expect(adapter.requests.some(request => request.sessionId === parent.id)).toBe(true)
+    })
+    expect(JSON.stringify(parent.session.events)).not.toContain(secret)
+    expect(JSON.stringify(adapter.requests.filter(request => request.sessionId === parent.id))).not.toContain(secret)
+  })
+
+  it('reports reasoning-only child output as no visible closing message', async () => {
+    const secret = 'PRIVATE_REASONING_ONLY_OUTPUT'
+    const { ctx, parent, adapter } = await setup([
+      reasoningResponse(secret),
+      textResponse('parent ack'),
+    ])
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]?.text).toBe(
+      `Background subagent ${started.childId} finished and will do no further work unless you send it more.`
+      + '\nIt left no closing message.',
+    )
+    await vi.waitFor(() => {
+      expect(adapter.requests.some(request => request.sessionId === parent.id)).toBe(true)
+    })
+    expect(JSON.stringify(parent.session.events)).not.toContain(secret)
+    expect(JSON.stringify(adapter.requests.filter(request => request.sessionId === parent.id))).not.toContain(secret)
   })
 
   it('delivers even when the child already reported for itself', async () => {

@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-host-system-supervisor/observation
  */
 
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, visibleCrossSessionText } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageSource, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 // Empty type imports carry the merge-extensible event/source vocabulary owned by
@@ -77,18 +77,7 @@ export function truncate(text: string, budget: number): string {
  * @returns visible text with permitted non-text blocks represented by markers.
  */
 export function observationContentText(blocks: readonly ContentBlock[]): string {
-  const parts: string[] = []
-  for (const block of blocks) {
-    if (block.type === 'text') {
-      if (block.text.trim() !== '') parts.push(block.text)
-    } else if (block.type === 'tool-call') {
-      parts.push(`[tool-call ${block.name}]`)
-    } else if (block.type === 'image') {
-      parts.push('[image]')
-    }
-    // Reasoning, tool results, and unknown blocks carry no observable text.
-  }
-  return parts.join('\n').trim()
+  return visibleCrossSessionText(blocks)
 }
 
 /** User-role sources a supervisor should observe; every other kind is dropped. */

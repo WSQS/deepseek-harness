@@ -121,6 +121,28 @@ function drainManager(ctx: Context): Promise<void> {
   return manager.drain()
 }
 
+interface TestChildLock {
+  run<T>(childId: SessionId, operation: () => Promise<T>): Promise<T>
+}
+
+/** Access the package-private per-child FIFO lock for deterministic race tests. */
+function childLock(ctx: Context): TestChildLock {
+  return (ctx.subagents as unknown as {
+    continuations: { locks: TestChildLock }
+  }).continuations.locks
+}
+
+/** Hold one child's FIFO lock until the test releases its predecessor slot. */
+function holdChildLock(ctx: Context, childId: SessionId) {
+  const entered = Promise.withResolvers<undefined>()
+  const release = Promise.withResolvers<undefined>()
+  const done = childLock(ctx).run(childId, async () => {
+    entered.resolve(undefined)
+    await release.promise
+  })
+  return { entered: entered.promise, release: () => { release.resolve(undefined) }, done }
+}
+
 /** Settlement notice senders the parent has received, in order. */
 function settlementSenders(agent: Agent): SessionId[] {
   const logged = agent.session.events.flatMap(event => event.type === 'user/message' ? [event.data] : [])
@@ -195,6 +217,33 @@ describe('SubagentRuntime supervisor follow-up', () => {
     await vi.waitFor(() => { expect(settlementSenders(parent)).toEqual([started.childId]) })
   })
 
+  it('reports acceptance when capability revocation is reentrant from inbox publication', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('first'), gate: releaseFirst.promise },
+      { chunks: textResponse('second') },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent, supervisor } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    ctx.on('agent/inbox/inserted', ({ agent, message: inserted }) => {
+      if (agent.id === started.childId && inserted.source.kind === 'supervisor') capability.dispose()
+    })
+
+    const admission = await sendSupervisorFollowup(
+      capability,
+      started.childId,
+      message('accepted before revocation'),
+    )
+    expect(admission.messageId).toBeTypeOf('string')
+    releaseFirst.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    expect(userTexts(loaded.events)).toContain('accepted before revocation')
+  })
+
   it('rejects a capability after its exact Supervisor Agent is replaced under the same id', async () => {
     const releaseChild = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseChild.promise }])
@@ -255,52 +304,125 @@ describe('SubagentRuntime supervisor follow-up', () => {
       .rejects.toMatchObject({ code: 'DRAINING' })
   })
 
-  it('rejects when capability disposal wins while follow-up waits on the child lock', async () => {
+  it('settles on capability disposal while a predecessor still holds the child lock', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
-    const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseFirst.promise }])
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('first'), gate: releaseFirst.promise },
+      { chunks: textResponse('parent ack') },
+    ])
     const { ctx, parent, supervisor } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const held = holdChildLock(ctx, started.childId)
+    await held.entered
+    let predecessorDone = false
+    void held.done.then(() => { predecessorDone = true })
 
     const capability = ctx.subagents.createSupervisorFollowup(supervisor)
     const pending = sendSupervisorFollowup(capability, started.childId, message('revoked command'))
     capability.dispose()
     await expect(pending).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    expect(predecessorDone).toBe(false)
+
+    const probe = childLock(ctx).run(started.childId, async () => 'probe completed')
+    expect(userTexts(ctx.agents.get(started.childId)!.session.events)).not.toContain('revoked command')
+    expect(ctx.agents.get(started.childId)!.inbox.nextTurn.some(item =>
+      item.content.some(block => block.type === 'text' && block.text === 'revoked command'))).toBe(false)
+    held.release()
+    await expect(probe).resolves.toBe('probe completed')
     releaseFirst.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    expect(userTexts(loaded.events)).not.toContain('revoked command')
   })
 
-  it('rejects when draining begins after the follow-up is queued on the child lock', async () => {
+  it('rechecks manager draining when a queued child-lock operation reaches admission', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('first'), gate: releaseFirst.promise }])
     const { ctx, parent, supervisor } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const held = holdChildLock(ctx, started.childId)
+    await held.entered
 
     const capability = ctx.subagents.createSupervisorFollowup(supervisor)
     const pending = sendSupervisorFollowup(capability, started.childId, message('raced command'))
-    // `drain()` closes admission synchronously before its first await, so this
-    // flips the cutoff while the follow-up's child-lock critical section is
-    // still queued — the in-lock re-check must reject it rather than admit.
     const draining = drainManager(ctx)
+    held.release()
     await expect(pending).rejects.toMatchObject({ code: 'DRAINING' })
     releaseFirst.resolve(undefined)
     await draining
   })
 
-  it('rejects an aborted signal before admission', async () => {
-    const { ctx, parent, supervisor } = await setup([textResponse('first')])
+  it('settles on caller abort while a predecessor still holds the child lock', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('first'), gate: releaseFirst.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent, supervisor } = await setupWith(adapter)
     const started = await ctx.subagents.startContinuable(startSpec(parent))
-    const child = await vi.waitFor(() => {
-      const live = ctx.agents.get(started.childId)
-      expect(live).toBeDefined()
-      return live!
-    })
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const held = holdChildLock(ctx, started.childId)
+    await held.entered
+    let predecessorDone = false
+    void held.done.then(() => { predecessorDone = true })
 
     const controller = new AbortController()
-    controller.abort()
     const capability = ctx.subagents.createSupervisorFollowup(supervisor)
-    await expect(sendSupervisorFollowup(capability, started.childId, message('aborted'), controller.signal))
-      .rejects.toThrow()
-    expect(ctx.agents.get(started.childId)).toBe(child)
+    const pending = sendSupervisorFollowup(
+      capability,
+      started.childId,
+      message('caller-aborted command'),
+      controller.signal,
+    )
+    const reason = new Error('caller stopped waiting')
+    controller.abort(reason)
+    await expect(pending).rejects.toBe(reason)
+    expect(predecessorDone).toBe(false)
+
+    const probe = childLock(ctx).run(started.childId, async () => 'probe completed')
+    held.release()
+    await expect(probe).resolves.toBe('probe completed')
+    releaseFirst.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    expect(userTexts(loaded.events)).not.toContain('caller-aborted command')
+  })
+
+  it('leaves a pre-aborted call as a harmless FIFO slot', async () => {
+    const releaseFirst = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('first'), gate: releaseFirst.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent, supervisor } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    const held = holdChildLock(ctx, started.childId)
+    await held.entered
+
+    const controller = new AbortController()
+    const reason = 'already aborted'
+    controller.abort(reason)
+    const capability = ctx.subagents.createSupervisorFollowup(supervisor)
+    const pending = sendSupervisorFollowup(
+      capability,
+      started.childId,
+      message('pre-aborted command'),
+      controller.signal,
+    )
+    await expect(pending).rejects.toMatchObject({
+      message: 'Supervisor follow-up aborted',
+      cause: reason,
+    })
+
+    const probe = childLock(ctx).run(started.childId, async () => 'probe completed')
+    held.release()
+    await expect(probe).resolves.toBe('probe completed')
+    releaseFirst.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await ctx.sessionPersistence.load(started.childId)
+    expect(userTexts(loaded.events)).not.toContain('pre-aborted command')
   })
 })

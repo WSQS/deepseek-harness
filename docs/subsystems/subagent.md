@@ -125,7 +125,7 @@ persisted Session
 
 `SubagentRuntime.startContinuable()` reserves the stable child id, snapshots the versioned `subagent/descriptor` payload, asks the named provider for its detached `ContinuableCreateSpec`, creates the child Agent through a private activation-owner scope, establishes any continuable-parent ownership, and submits the initial prompt. It resolves with `{ childId, messageId }` after durable inbox insertion — without waiting for the turn to start or claim the message as `user/message`. Every failure before that acceptance rejects with neither id, disposing any created handle and rolling back the Activation and parent ownership.
 
-`SubagentRuntime.followup()` is the sole continuation-message operation, and routing depends only on Activation residency:
+`SubagentRuntime.followup()` is the direct-parent continuation-message operation. It may materialize a cold Activation, and routing depends only on Activation residency:
 
 | Activation state | `followup` |
 |---|---|
@@ -139,9 +139,9 @@ The Agent inbox is the only queue. Every continuation message becomes one `Agent
 
 Follow-up authority comes from an exact live Agent tool context. The authenticated Agent must be the durable child's direct parent recorded in `SessionHeader.parentSession`. `MessageSource` and `senderSessionId` record who supplied an admitted message but grant no authority; the optional model-facing tool uses `CoordinatorMessageSource`.
 
-`createSupervisorFollowup(supervisor)` binds a revocable capability to one exact live Supervisor Agent. The capability's `followup()` method constructs durable sender attribution and command correlation internally, validates capability liveness and resident, non-closing target admission inside the child lock, never cold-resumes, and leaves durable-parent ownership and settlement reporting unchanged.
+`createSupervisorFollowup(supervisor)` binds a revocable capability to one exact live Supervisor Agent. The capability's `followup()` method constructs durable sender attribution and command correlation internally, validates capability liveness and resident, non-closing target admission inside the child lock, never cold-resumes, and leaves durable-parent ownership and settlement reporting unchanged. Caller abort or capability revocation while waiting for that lock rejects promptly; the retained FIFO slot later rechecks cancellation and admits nothing.
 
-For both operations the caller signal owns lookup, materialization, and admission only until inbox acceptance. Afterwards the manager owns the Activation independently: later caller cancellation neither cancels the accepted turn nor disposes the child, and the seam exposes no steering operation.
+The direct-parent caller signal owns lookup, materialization, and admission only until inbox acceptance. The Supervisor caller signal owns resident lookup and admission through the same point, while the capability lifetime signal also revokes queued operations. Afterwards the manager owns the Activation independently: later cancellation neither cancels the accepted turn nor disposes the child, and the seam exposes no steering operation.
 
 `SubagentRuntime.interrupt(targetSessionId, authority)` is the one public stop: it authorizes synchronously, issues `Agent.cancel(cause, { keepInbox: true })` on the live target, and returns without awaiting quiescence. The Activation, its unclaimed pending inbox work, and published descendants are untouched; work already claimed into the interrupted turn is not requeued. Once the interrupted driver is idle, a waking send resumes the parked FIFO queue. An absent target — unknown, one-shot, or already settled — and a manager-less composition are accepted no-ops. For a live target, a mismatched parent address or caller outside its live ancestry rejects with `UNAUTHORIZED`; stale ancestor objects and self-targeting ancestor requests reject before target lookup.
 
@@ -211,7 +211,7 @@ interface SubagentReportMessageSource {
 type SubagentReportDelivery = 'quiet' | 'wakeup'
 ```
 
-Reporting is the child's own choice, so the manager keeps a separate account of its own: when a resident Activation settles, it delivers one notice to the child's durable direct parent describing how that epoch ended and carrying its final assistant content. That delivery is unconditional for every child whose id a caller received, happens before the ownership release that would let the parent be judged settled, and reaches a resident parent through the same waking-admission accounting as a report. A parent whose own lineage is already tearing down receives it without a wake, because waking a quiescent Agent starts a turn rather than queueing work. Its provenance is a distinct kind so a transcript never presents a runtime account as something the child wrote.
+Reporting is the child's own choice, so the manager keeps a separate account of its own: when a resident Activation settles, it delivers one notice to the child's durable direct parent describing how that epoch ended and carrying a visible projection of its final assistant content. The projection preserves non-whitespace text, tool names, and image presence, while reasoning, tool-result payloads, tool-call arguments, and unknown blocks remain in the child; an empty projection becomes `It left no closing message.`. Delivery is unconditional for every child whose id a caller received, happens before the ownership release that would let the parent be judged settled, and reaches a resident parent through the same waking-admission accounting as a report. A parent whose own lineage is already tearing down receives it without a wake, because waking a quiescent Agent starts a turn rather than queueing work. Its provenance is a distinct kind so a transcript never presents a runtime account as something the child wrote.
 
 ```ts type-equiv
 /**

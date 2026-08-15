@@ -10,7 +10,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, visibleCrossSessionText } from '@deepseek-ai/dsh-llm'
 import type { MessageSource, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
@@ -106,7 +106,7 @@ function managerAncestor(ctx: Context, session: Session): Agent | undefined {
   return undefined
 }
 
-/** Select the original messages the manager does not already receive directly. */
+/** Select message sources the manager does not already receive directly. */
 function observedSource(
   source: MessageSource,
   targetSessionId: SessionId,
@@ -128,7 +128,7 @@ function observedSource(
   }
 }
 
-/** Model-facing route label prepended to one exact observed payload. */
+/** Model-facing route label prepended to one visible projection. */
 function observationLabel(
   observed: Pick<ManagerObservationMessageSource, 'observedKind' | 'senderSessionId'>,
   targetSessionId: SessionId,
@@ -145,7 +145,10 @@ function observationLabel(
   }
 }
 
-/** Construct an owned observation message, or decline an irrelevant source. */
+/**
+ * Construct an owned visible observation. Contentless ordinary messages are
+ * omitted; a contentless runtime-authored settlement retains its summary.
+ */
 function managerObservation(
   message: UserMessage,
   targetSessionId: SessionId,
@@ -153,10 +156,13 @@ function managerObservation(
 ): UserMessage | undefined {
   const observed = observedSource(message.source, targetSessionId, managerSessionId)
   if (observed === undefined) return undefined
+  let visible = visibleCrossSessionText(message.content)
+  if (visible === '' && message.source.kind === 'subagent-settled') visible = message.source.summary
+  if (visible === '') return undefined
   return createUserMessage({
     content: [
       { type: 'text', text: observationLabel(observed, targetSessionId) },
-      ...message.content,
+      { type: 'text', text: visible },
     ],
     source: {
       kind: 'manager-observation',

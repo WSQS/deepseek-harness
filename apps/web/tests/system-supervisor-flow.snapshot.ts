@@ -27,7 +27,10 @@ import {
 const OVERLAY = fileURLToPath(new URL('./system-supervisor-flow.overlay.yml', import.meta.url))
 const SNAPSHOT_DIR = fileURLToPath(new URL('./snapshots/system-supervisor-flow', import.meta.url))
 const EXPECTED = join(SNAPSHOT_DIR, 'flow.expected.json')
+const CONTINUABLE_EXPECTED = join(SNAPSHOT_DIR, 'continuable.expected.json')
+const FIXTURE_INVENTORY = ['continuable.expected.json', 'flow.expected.json']
 const TARGET_SESSION_ID = SessionId('system-supervisor-flow-target')
+const CONTINUABLE_PARENT_ID = SessionId('system-supervisor-continuable-parent')
 const DIRECTORY_CALL_ID = CallId('supervisor-flow-directory')
 const COMMAND_CALL_ID = CallId('supervisor-flow-command')
 const TARGET_TOOL_CALL_ID = CallId('supervisor-flow-target-tool')
@@ -37,6 +40,13 @@ const INITIAL_RESULT = 'TARGET_INITIAL_COMPLETE'
 const COMMAND_RESULT = 'TARGET_COMMAND_COMPLETE'
 const PRIVATE_REASONING = 'TARGET_PRIVATE_REASONING'
 const OBSERVED_RESULT = 'SUPERVISOR_OBSERVED_TARGET_COMPLETION'
+const CONTINUABLE_COMMAND_CALL_ID = CallId('supervisor-flow-continuable-command')
+const CONTINUABLE_PROMPT = 'initial continuable child activity'
+const CONTINUABLE_COMMAND = 'complete the continuable supervisor command'
+const CONTINUABLE_INITIAL_RESULT = 'CONTINUABLE_INITIAL_COMPLETE'
+const CONTINUABLE_COMMAND_RESULT = 'CONTINUABLE_COMMAND_COMPLETE'
+const CONTINUABLE_PARENT_ACK = 'CONTINUABLE_PARENT_SETTLEMENT_ACK'
+const CONTINUABLE_SUPERVISOR_OBSERVED = 'SUPERVISOR_OBSERVED_CONTINUABLE_COMPLETION'
 
 /** Stable text response chunks for the deterministic keyless adapter. */
 function textChunks(text: string): StreamChunk[] {
@@ -187,11 +197,127 @@ class SupervisorFlowAdapter extends LlmAdapter {
   }
 }
 
+/** Deterministic route for the assembled continuable-child command path. */
+class ContinuableSupervisorFlowAdapter extends LlmAdapter {
+  readonly requests: GenerateOptions[] = []
+  commandResultText: string | undefined
+  parentSawSettlement = false
+  supervisorObservedCompletion = false
+  private readonly childReady = Promise.withResolvers<SessionId>()
+  private readonly initialGate = Promise.withResolvers<undefined>()
+  private childId: SessionId | undefined
+  private commandIssued = false
+  private childRequests = 0
+  private initialReleased = false
+
+  constructor(private readonly parentId: SessionId) {
+    super()
+  }
+
+  setChildId(childId: SessionId): void {
+    if (this.childId !== undefined) throw new Error('continuable child id was already assigned')
+    this.childId = childId
+    this.childReady.resolve(childId)
+  }
+
+  releaseInitial(): void {
+    if (!this.initialReleased) {
+      this.initialReleased = true
+      this.initialGate.resolve(undefined)
+    }
+  }
+
+  override providerInfo(provider: string): LlmProviderInfo {
+    return { id: provider, name: 'Continuable Supervisor test' }
+  }
+
+  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    return Promise.resolve([{ provider, id: 'supervisor-test', name: 'Continuable Supervisor test' }])
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model, contextWindow: 128_000 })
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(options)
+    const tools = new Set(options.tools?.map(tool => tool.name) ?? [])
+    if (tools.has(SUPERVISOR_LIST_SESSIONS_TOOL) && tools.has(SUPERVISOR_SEND_MESSAGE_TOOL)) {
+      if (!this.commandIssued) {
+        this.commandIssued = true
+        const childId = await this.childReady.promise
+        for (const chunk of toolCallChunks(CONTINUABLE_COMMAND_CALL_ID, SUPERVISOR_SEND_MESSAGE_TOOL, {
+          target_session_id: childId,
+          message: CONTINUABLE_COMMAND,
+        })) yield chunk
+        return
+      }
+      if (this.commandResultText === undefined) {
+        const result = lastToolResult(options)
+        if (result?.toolCallId !== CONTINUABLE_COMMAND_CALL_ID) {
+          throw new Error('Supervisor did not receive the continuable command result')
+        }
+        this.commandResultText = result.content
+          .flatMap(block => block.type === 'text' ? [block.text] : [])
+          .join('\n')
+        for (const chunk of textChunks('SUPERVISOR_CONTINUABLE_COMMAND_ACCEPTED')) yield chunk
+        return
+      }
+      if (requestText(options).includes(CONTINUABLE_COMMAND_RESULT)) {
+        this.supervisorObservedCompletion = true
+        for (const chunk of textChunks(CONTINUABLE_SUPERVISOR_OBSERVED)) yield chunk
+      } else {
+        for (const chunk of textChunks('SUPERVISOR_CONTINUABLE_ACTIVITY_ACK')) yield chunk
+      }
+      return
+    }
+
+    if (options.sessionId === this.parentId) {
+      const text = requestText(options)
+      if (!text.includes('finished and will do no further work unless you send it more')) {
+        throw new Error('parent route did not receive the continuable settlement notice')
+      }
+      this.parentSawSettlement = true
+      for (const chunk of textChunks(CONTINUABLE_PARENT_ACK)) yield chunk
+      return
+    }
+
+    const childId = await this.childReady.promise
+    if (options.sessionId !== childId) {
+      throw new Error(`unexpected model route for session ${String(options.sessionId)}`)
+    }
+    this.childRequests += 1
+    if (this.childRequests === 1) {
+      await this.initialGate.promise
+      for (const chunk of textChunks(CONTINUABLE_INITIAL_RESULT)) yield chunk
+      return
+    }
+    if (this.childRequests === 2 && requestText(options).includes(CONTINUABLE_COMMAND)) {
+      for (const chunk of textChunks(CONTINUABLE_COMMAND_RESULT)) yield chunk
+      return
+    }
+    throw new Error(`unexpected continuable child request ${this.childRequests}`)
+  }
+}
+
 /** Assistant text values recorded in one Session. */
-function assistantTexts(session: Session): string[] {
+function assistantTexts(session: Pick<Session, 'events'>): string[] {
   return session.events.flatMap(event => event.type === 'assistant/message'
     ? event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : [])
     : [])
+}
+
+/** Caller-visible user text values recorded in one Session. */
+function userTexts(session: Pick<Session, 'events'>): string[] {
+  return session.events.flatMap(event => event.type === 'user/message'
+    && event.data.source.kind !== 'plugin'
+    ? event.data.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+    : [])
+}
+
+/** Visible text carried by one content array. */
+function contentText(content: readonly { type: string; text?: string }[]): string {
+  return content.flatMap(block => block.type === 'text' && block.text !== undefined ? [block.text] : []).join('\n')
 }
 
 it('snapshots a usable Host directory-command-observation loop', async () => {
@@ -340,10 +466,195 @@ it('snapshots a usable Host directory-command-observation loop', async () => {
       durableSupervisorToolEvents: durableToolEvents,
     }
     await compareOrRefreshGolden(EXPECTED, JSON.stringify(projection, null, 2), scaffold.mode)
-    await assertFixtureInventory(SNAPSHOT_DIR, ['flow.expected.json'])
+    await assertFixtureInventory(SNAPSHOT_DIR, FIXTURE_INVENTORY)
   } finally {
     adapter.releaseInitial()
     await targetHandle?.dispose()
+    await scaffold.close()
+  }
+}, 120_000)
+
+it('snapshots a Supervisor command through a real continuable child', async () => {
+  const scaffold = await launchWebScaffold({ extraOverlayPath: OVERLAY })
+  const adapter = new ContinuableSupervisorFlowAdapter(CONTINUABLE_PARENT_ID)
+  scaffold.ctx.llm.registerAdapter(['supervisor-test'], adapter)
+  const childController = new AbortController()
+  let parentHandle: AgentHandle | undefined
+  try {
+    const supervisor = await vi.waitFor(() => {
+      const found = scaffold.ctx.agents.list().find(agent => agent.session.header.agentPreset === 'system-supervisor')
+      expect(found).toBeDefined()
+      return found!
+    })
+    parentHandle = await scaffold.ctx.agents.create({
+      sessionId: CONTINUABLE_PARENT_ID,
+      meta: { cwd: scaffold.workspaceCwd, agentPreset: 'standard' },
+      agentOptions: { provider: 'supervisor-test', model: 'supervisor-test' },
+      setup: agentCtx => scaffold.ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+    })
+    const started = await scaffold.ctx.subagents.startContinuable({
+      provider: 'spawn',
+      label: 'Loader-composed continuable child',
+      request: {
+        prompt: [{ type: 'text', text: CONTINUABLE_PROMPT }],
+        parent: parentHandle.agent,
+      },
+      signal: childController.signal,
+    })
+    adapter.setChildId(started.childId)
+    const child = await vi.waitFor(() => {
+      const found = scaffold.ctx.agents.get(started.childId)
+      expect(found).toBeDefined()
+      return found!
+    })
+
+    expect(scaffold.ctx.tools.schemas(supervisor).map(schema => schema.name))
+      .toEqual(expect.arrayContaining([SUPERVISOR_SEND_MESSAGE_TOOL]))
+    expect(scaffold.ctx.tools.schemas(parentHandle.agent).map(schema => schema.name)
+      .filter(name => name.startsWith('supervisor_'))).toEqual([])
+    expect(scaffold.ctx.tools.schemas(child).map(schema => schema.name)
+      .filter(name => name.startsWith('supervisor_'))).toEqual([])
+
+    await vi.waitFor(() => {
+      expect(supervisor.session.events.some(event => event.type === 'tool/result'
+        && event.data.message.source.callId === CONTINUABLE_COMMAND_CALL_ID)).toBe(true)
+    }, { timeout: 20_000 })
+    const accepted = child.inbox.nextTurn.find(message => message.source.kind === 'supervisor')
+    if (accepted === undefined || accepted.source.kind !== 'supervisor') {
+      throw new Error('continuable child has no pending Supervisor command')
+    }
+    const runtimeCommandId = accepted.source.commandId
+    const messageId = accepted.id
+    const statusBeforeRelease = child.status
+    const sameAgentBeforeRelease = child === scaffold.ctx.agents.get(started.childId)
+    const childHeader = child.session.header
+    const childSupervisorTools = scaffold.ctx.tools.schemas(child).map(schema => schema.name)
+      .filter(name => name.startsWith('supervisor_')).sort()
+    expect(statusBeforeRelease).toBe('running')
+    expect(runtimeCommandId).not.toBe(CONTINUABLE_COMMAND_CALL_ID)
+    expect(runtimeCommandId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    const insertion = child.session.events.find(event => event.type === 'agent/inbox/spliced'
+      && event.data.inserted.some(message => message.id === accepted.id))
+    if (insertion?.type !== 'agent/inbox/spliced') {
+      throw new Error('continuable Supervisor command has no durable inbox insertion')
+    }
+    await vi.waitFor(() => {
+      expect(adapter.commandResultText).toContain(messageId)
+      expect(adapter.commandResultText).toContain(runtimeCommandId)
+    }, { timeout: 20_000 })
+
+    adapter.releaseInitial()
+    await vi.waitFor(() => {
+      expect(scaffold.ctx.agents.get(started.childId)).toBeUndefined()
+      expect(adapter.parentSawSettlement).toBe(true)
+      expect(adapter.supervisorObservedCompletion).toBe(true)
+    }, { timeout: 20_000 })
+
+    const loadedChild = await scaffold.ctx.sessionPersistence.load(started.childId)
+    const descriptor = loadedChild.events.find(event => event.type === 'subagent/descriptor')
+    if (descriptor?.type !== 'subagent/descriptor') throw new Error('continuable child omitted its descriptor')
+    const claimed = loadedChild.events.find(event => event.type === 'user/message'
+      && event.data.source.kind === 'supervisor')
+    if (claimed?.type !== 'user/message' || claimed.data.source.kind !== 'supervisor') {
+      throw new Error('continuable child never claimed the Supervisor command')
+    }
+    const settlement = parentHandle.agent.session.events.find(event => event.type === 'user/message'
+      && event.data.source.kind === 'subagent-settled'
+      && event.data.source.senderSessionId === started.childId)
+    if (settlement?.type !== 'user/message' || settlement.data.source.kind !== 'subagent-settled') {
+      throw new Error('durable parent did not receive the continuable settlement')
+    }
+    const supervisorObservation = supervisor.session.events.find(event => event.type === 'user/message'
+      && event.data.source.kind === 'supervisor-observation'
+      && event.data.content.some(block => block.type === 'text'
+        && block.text.includes(CONTINUABLE_COMMAND_RESULT)))
+    if (supervisorObservation?.type !== 'user/message') {
+      throw new Error('Supervisor did not receive the continuable completion observation')
+    }
+    const durableToolEvents: Array<{
+      type: 'tool/call' | 'tool/result'
+      callId: string
+      name?: string
+      isError?: boolean
+    }> = []
+    for (const event of supervisor.session.events) {
+      if (event.type === 'tool/call' && event.data.callId === CONTINUABLE_COMMAND_CALL_ID) {
+        durableToolEvents.push({ type: event.type, callId: event.data.callId, name: event.data.name })
+      }
+      if (event.type === 'tool/result' && event.data.message.source.callId === CONTINUABLE_COMMAND_CALL_ID) {
+        durableToolEvents.push({
+          type: event.type,
+          callId: event.data.message.source.callId,
+          isError: event.data.message.content[0].isError ?? false,
+        })
+      }
+    }
+    const normalizeChildId = (text: string): string => text.replaceAll(started.childId, '{{childSessionId}}')
+    expect(childHeader.parentSession).toBe(CONTINUABLE_PARENT_ID)
+    const projection = {
+      childIdentity: {
+        id: '{{childSessionId}}',
+        origin: childHeader.origin,
+        parentSession: '{{parentSessionId}}',
+        delegationDepth: childHeader.delegationDepth,
+        agentPreset: childHeader.agentPreset,
+      },
+      childDescriptor: descriptor.data,
+      supervisorTools: scaffold.ctx.tools.schemas(supervisor).map(schema => schema.name)
+        .filter(name => name.startsWith('supervisor_')).sort(),
+      parentSupervisorTools: scaffold.ctx.tools.schemas(parentHandle.agent).map(schema => schema.name)
+        .filter(name => name.startsWith('supervisor_')).sort(),
+      childSupervisorTools,
+      commandResult: normalizeChildId(adapter.commandResultText ?? 'missing command result')
+        .replace(runtimeCommandId, '{{runtimeCommandId}}')
+        .replace(messageId, '{{messageId}}'),
+      runtimeMinting: {
+        toolCallId: CONTINUABLE_COMMAND_CALL_ID,
+        commandId: '{{runtimeCommandId}}',
+        commandIdDiffersFromToolCall: runtimeCommandId !== CONTINUABLE_COMMAND_CALL_ID,
+        messageId: '{{messageId}}',
+        senderSessionId: '{{supervisorSessionId}}',
+      },
+      liveActivationAdmission: {
+        sameAgentBeforeRelease,
+        statusBeforeRelease,
+        queue: 'nextTurn',
+        durableInsertion: insertion.data.inserted.some(message => message.id === messageId),
+      },
+      childClaimedCommand: {
+        messageId: '{{messageId}}',
+        content: claimed.data.content,
+        source: {
+          ...claimed.data.source,
+          senderSessionId: '{{supervisorSessionId}}',
+          commandId: '{{runtimeCommandId}}',
+        },
+      },
+      childUserMessages: userTexts(loadedChild),
+      childAssistantMessages: assistantTexts(loadedChild),
+      activationDisposed: scaffold.ctx.agents.get(started.childId) === undefined,
+      parentSettlement: {
+        text: normalizeChildId(contentText(settlement.data.content)),
+        source: {
+          ...settlement.data.source,
+          summary: normalizeChildId(settlement.data.source.summary),
+          senderSessionId: '{{childSessionId}}',
+        },
+        providerExecuted: adapter.parentSawSettlement,
+        assistantMessages: assistantTexts(parentHandle.agent.session),
+      },
+      supervisorObservedCompletion: adapter.supervisorObservedCompletion,
+      supervisorCompletionObservation: normalizeChildId(contentText(supervisorObservation.data.content))
+        .replace(/#\d+/g, '#{{seq}}')
+        .replace(/at=\d+/g, 'at={{timestamp}}'),
+      durableSupervisorToolEvents: durableToolEvents,
+    }
+    await compareOrRefreshGolden(CONTINUABLE_EXPECTED, JSON.stringify(projection, null, 2), scaffold.mode)
+    await assertFixtureInventory(SNAPSHOT_DIR, FIXTURE_INVENTORY)
+  } finally {
+    adapter.releaseInitial()
+    childController.abort()
+    await parentHandle?.dispose()
     await scaffold.close()
   }
 }, 120_000)

@@ -21,7 +21,7 @@ Status: implemented
 - 嵌套的 `{ kind: 'subagent-report' }` 消息；
 - 嵌套的 `{ kind: 'subagent-settled' }` 消息。
 
-复制消息携带 `{ kind: 'manager-observation', form: 'relay', senderSessionId, targetSessionId, observedKind }`，在原始内容块前增加一条面向模型的路由行，并保留原始内容。空闲管理者通过 `followup` 接收，运行中的管理者通过 `steer` 接收，因此并发批次会进入下一个 step，而不是每条观察各开启一个轮次。
+复制消息携带 `{ kind: 'manager-observation', form: 'relay', senderSessionId, targetSessionId, observedKind }`，增加一条面向模型的路由行，并把跨会话内容投影为非空白文本、工具名称标记与图片存在标记。推理、工具结果、工具调用参数、图片数据及未知 block 留在后代中。投影为空的普通消息会被省略；投影为空且由运行时撰写的 settlement 则保留其 summary。空闲管理者通过 `followup` 接收观察，运行中的管理者通过 `steer` 接收，因此并发批次会进入下一个 step，而不是每条观察各开启一个轮次。
 
 直接 child 的 report 和 settlement 本来就会到达根管理者，因此不存在需要继续中继的已标记祖先。管理者发出的 coordinator 消息会被跳过，`manager-observation` 也不属于被选择的来源集合，所以中继无法自我放大。普通会话、未标记根会话和默认 preset 保持原有行为。
 
@@ -44,7 +44,7 @@ Status: implemented
 ## 后果
 
 - 已标记管理者无需轮询每份 transcript，即可看到用户到 worker、非管理者 agent 间以及嵌套 report／settlement 流量。
-- 每条被观察消息及一条简短路由行都会增加管理者 token 成本；变化仅追加，并保留既有 KV cache 前缀。
+- 每条非空可见投影及一条简短路由行都会增加管理者 token 成本；变化仅追加，并保留既有 KV cache 前缀。
 - 中继要求一个在线的已标记管理者，以及同一进程中的在线 parent 链。如果管理者 inbox 已接受副本，但进程在管理者认领并写入日志前崩溃，观察副本可能丢失，而后代中的原始持久消息仍保留。
 - 不新增控制权限。管理者通过对每个直接 worker 分别调用现有 `send_message` 进行广播；嵌套冷投递继续暂缓。
-- 聚焦单元覆盖以 100% per-file coverage 固定标记继承、来源选择、两种调度路径、最近管理者遍历、循环抑制、缺失／循环祖先链、每种路由行与持久化冷恢复。真实 Loader 组合固定已提交消息路径与监听器卸载。
+- 聚焦单元覆盖以 100% per-file coverage 固定标记继承、来源选择、可见投影与隐藏 payload 排除、空内容处理、两种调度路径、最近管理者遍历、循环抑制、缺失／循环祖先链、每种路由行与持久化冷恢复。真实 Loader 组合固定已提交消息路径与监听器卸载。
