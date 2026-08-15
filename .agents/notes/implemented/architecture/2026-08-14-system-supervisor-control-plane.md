@@ -17,15 +17,15 @@ System supervision is a two-plane construct:
 1. A Host-owned **Supervisor Runtime** owns identity, discovery, observation, command admission, and lifecycle.
 2. One dedicated AI **Supervisor Session** receives the Host-injected model surface and performs planning, delegation, coordination, and synthesis.
 
-The shipped Web profile mounts `@deepseek-ai/dsh-host-system-supervisor` with `enabled: false`. Enabling the row causes the runtime to mint and persist one UUID in Host settings, create or resume the session under that exact id, and mount the `system-supervisor` preset inside its Agent scope. A preset never grants or proves supervisor authority, and creation or resume alone never starts a model turn.
+The shipped Web profile mounts `@deepseek-ai/dsh-host-system-supervisor` with `enabled: false`. Enabling the row causes the runtime to mint and persist one UUID in Host settings, create the session under that exact id, and mount the `system-supervisor` preset inside its Agent scope. Resume first requires the persisted header to retain the reserved Supervisor workspace, the fixed preset, no fork or subagent lineage, and top-level delegation depth; a redirected or stale settings id fails startup, and resume always mounts the fixed preset. A preset never grants or proves supervisor authority, and creation or resume alone never starts a model turn.
 
-The observation plane consumes committed `session/event` records from every other session in the Host. It selects bounded human, coordinator, subagent-report, and subagent-settled input, final assistant output, and goal-state changes; de-duplicates by subject sequence; applies batch, excerpt, backlog, and delivery-interval bounds; and appends one durable `supervisor-observation` user message to the Supervisor Session. Tool streams, synthetic context, Supervisor commands, the Supervisor Session itself, and Team Manager mirrors are excluded to prevent amplification and echo.
+The observation plane consumes committed `session/event` records from every other session in the Host. It selects bounded human, coordinator, subagent-report, and subagent-settled input, terminal text assistant output only when the matching `turn/end` commits, and goal-state changes; de-duplicates by subject sequence; applies batch, excerpt, backlog, and delivery-interval bounds; and appends one durable `supervisor-observation` user message to the Supervisor Session. Intermediate assistant tool-call steps, reasoning-only output, tool streams, synthetic context, Supervisor commands, the Supervisor Session itself, and Team Manager mirrors are excluded to prevent false completion signals, reasoning disclosure, amplification, and echo.
 
 `supervisor_list_sessions` exposes a read-only, bounded, newest-first directory assembled from live Agent state and persisted session-query records across every workspace. Rows disclose exact liveness, persistence, archive state, Agent status, preset, origin, creation time, cwd, title, and lineage metadata. `parentSession` is a direct subagent parent only when `origin === 'subagent'`; otherwise it may be fork lineage.
 
 `supervisor_send_message` accepts only from the exact dedicated Supervisor Agent and rejects self-targets or absent live Agents. Ordinary Agent admission authenticates the exact registry entry and calls `Agent.followup()`, whose synchronous send admission either durably inserts the FIFO next-turn message or rejects after lifecycle disposal begins. The registry may keep a draining Agent visible, so registry liveness alone never authorizes insertion. Session-backed subagents route through a process-local, Host-minted `SupervisorAuthority` and the subagent continuation manager, which accepts only live continuable activations and rejects one-shot, closing, cold, and unauthorized targets. Disposal revokes the authority.
 
-An accepted command durably inserts an identified target inbox message with source `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`, where `commandId` is the tool-call `CallId`; claiming it later records the same message as `user/message`. The tool reports inbox insertion rather than task completion, and later target cancellation can discard unclaimed work. The target retains its sandbox, approval, filesystem, lifecycle, settlement, and parent ownership; its later assistant output returns through the ordinary observation relay.
+An accepted command durably inserts an identified target inbox message with source `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`, where `commandId` is the tool-call `CallId`; claiming it later records the same message as `user/message`. The tool reports inbox insertion rather than task completion, and later target cancellation can discard unclaimed work. The target retains its sandbox, approval, filesystem, lifecycle, settlement, and parent ownership; a later terminal text answer returns through the ordinary observation relay after its turn ending commits.
 
 The Supervisor Session's durable log, goal, and todo state remain the current coordination record. A separate Assignment ledger, cold-session command or resume, cross-process coordination, API control surface, scheduler, and dedicated GUI panel are not part of this decision.
 
@@ -53,20 +53,20 @@ Deferred. The dedicated session already appears in the existing Web session list
 
 ## Consequences
 
-- System authority is fail-closed and Host-owned; copying a prompt, preset, or log cannot create another supervisor.
+- System authority is fail-closed and Host-owned; copying a prompt, preset, or log cannot create another supervisor, and redirecting the settings id to mismatched persisted metadata cannot appoint one.
 - Operators can enable one usable central manager without changing ordinary session behavior while the feature remains disabled.
 - Discovery covers live and persisted sessions, while command admission is intentionally narrower and live-only.
 - Commands never steer an in-progress turn; they insert later FIFO work and preserve the target's existing safety and ownership policy, including its ability to cancel unclaimed input.
 - Command ids provide durable audit correlation, but the Supervisor must avoid ambiguous overlapping commands because no assignment disposition ledger exists.
-- Observation is bounded committed activity, not complete history replay; overflow is disclosed and earlier subject history is not backfilled.
+- Observation is bounded committed activity, not complete history replay; terminal assistant text waits for the authoritative turn ending, overflow is disclosed, and earlier subject history is not backfilled.
 - Identity, live admission, observation high-water marks, and authority revocation are process-local and do not coordinate multiple Hosts sharing storage.
 
 ## Verification
 
-- `packages/host/system-supervisor/tests/` proves durable identity, bounded observation, complete directory rendering, scoped tools, exact caller checks, direct Agent delivery, subagent routing, and revocation.
+- `packages/host/system-supervisor/tests/` proves first-use and restart identity, persisted-header redirection denial, startup rejection and startup/disposal rollback, terminal-output selection, intermediate tool-call and reasoning-only exclusion, bounded observation, complete directory rendering, scoped tools, exact caller checks, direct Agent delivery, subagent routing, and revocation.
 - `packages/subagent/subagent/tests/supervisor-followup.spec.ts` proves live-continuation admission and fail-closed authority.
 - `apps/cli/tests/web-agent-presets.e2e.ts` proves the preset supplies behavior without granting Host-only tools.
-- `apps/web/tests/system-supervisor-flow.snapshot.ts` boots the shipped Web Loader composition keylessly and snapshots directory discovery, command acceptance, durable target source, FIFO next-turn execution, and observed target completion.
+- `apps/web/tests/system-supervisor-flow.snapshot.ts` boots the shipped Web Loader composition keylessly and snapshots directory discovery, command acceptance, durable target source, FIFO next-turn execution, and terminal target output observed only after turn completion.
 - `packages/util/atomic-write/tests/atomic-write.spec.ts` proves the shared writer retries bounded transient destination-handle contention; the System Supervisor runtime suite proves first-use identity persistence and restart reuse through the real settings provider.
 
 ## References

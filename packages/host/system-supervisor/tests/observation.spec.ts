@@ -109,21 +109,69 @@ describe('observeEvent selection', () => {
     expect(observeEvent(session, empty, SessionId('sup'), 100)).toBeUndefined()
   })
 
-  it('observes the final assistant message but not chunks, and skips empty output', () => {
+  it('waits for turn completion, drops intermediate tool-call steps, and emits final text once', () => {
     const session = ctx.sessions.create(SessionId('s'))
-    const chunk = session.append('assistant/chunk', { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'hi' } })
-    const empty = session.append('assistant/message', {
-      turn: 1, step: 1,
-      message: { id: 'm-empty' as never, role: 'assistant', content: [], source: { kind: 'model', provider: 'p', model: 'm' } },
+    const chunk = session.append('assistant/chunk', { turn: 1, step: 0, chunk: { type: 'text-delta', index: 0, text: 'checking' } })
+    const toolStep = session.append('assistant/message', {
+      turn: 1,
+      step: 0,
+      message: {
+        id: 'm-tool' as never,
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: 'c1' as never, name: 'read', arguments: '{}' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
     }, { surfaceOp: 'append' })
     const final = session.append('assistant/message', {
-      turn: 1, step: 1,
-      message: { id: 'm1' as never, role: 'assistant', content: [{ type: 'text', text: 'answer' }], source: { kind: 'model', provider: 'p', model: 'm' } },
+      turn: 1,
+      step: 1,
+      message: {
+        id: 'm-final' as never,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'answer' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
     }, { surfaceOp: 'append' })
+    const end = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
     expect(observeEvent(session, chunk, SessionId('sup'), 100)).toBeUndefined()
-    expect(observeEvent(session, empty, SessionId('sup'), 100)).toBeUndefined()
-    expect(observeEvent(session, final, SessionId('sup'), 100)?.observedKind).toBe('assistant')
+    expect(observeEvent(session, toolStep, SessionId('sup'), 100)).toBeUndefined()
+    expect(observeEvent(session, final, SessionId('sup'), 100)).toBeUndefined()
+    expect(observeEvent(session, end, SessionId('sup'), 100)).toMatchObject({
+      seq: end.seq,
+      observedKind: 'assistant',
+      excerpt: 'answer',
+    })
+    expect(observeEvent(session, end, SessionId('sup'), 100)?.label).toContain('assistant-final s turn 1')
+  })
+
+  it('does not present tool-call-only or reasoning-only terminal steps as an assistant answer', () => {
+    const session = ctx.sessions.create(SessionId('s'))
+    session.append('assistant/message', {
+      turn: 2,
+      step: 0,
+      message: {
+        id: 'm-tool' as never,
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: 'c2' as never, name: 'conclude', arguments: '{}' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
+    }, { surfaceOp: 'append' })
+    const toolEnd = session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    expect(observeEvent(session, toolEnd, SessionId('sup'), 100)).toBeUndefined()
+
+    session.append('assistant/message', {
+      turn: 3,
+      step: 0,
+      message: {
+        id: 'm-reasoning' as never,
+        role: 'assistant',
+        content: [{ type: 'reasoning', text: 'private reasoning without an answer' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      },
+    }, { surfaceOp: 'append' })
+    const reasoningEnd = session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+    expect(observeEvent(session, reasoningEnd, SessionId('sup'), 100)).toBeUndefined()
   })
 
   it('observes goal/change status mutations and skips an empty objective', () => {

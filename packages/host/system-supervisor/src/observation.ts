@@ -114,9 +114,11 @@ function observableUserKind(source: MessageSource): SupervisorObservedKind | und
  * Select one observation from a committed session event, or decline it.
  *
  * Covers other sessions' `user/message` (human, coordinator, subagent report
- * and settlement sources), the final `assistant/message`, and `goal/change`
- * status mutations. Streaming chunks, tool events, synthetic plugin context,
- * Team Manager mirrors, and the supervisor's own session are excluded.
+ * and settlement sources), terminal text assistant output selected when its
+ * `turn/end` commits, and `goal/change` status mutations. Intermediate
+ * assistant tool-call steps, reasoning-only output, streaming chunks, tool events,
+ * synthetic plugin context, Team Manager mirrors, and the supervisor's own
+ * session are excluded.
  *
  * @param session - the session whose log accepted `event`.
  * @param event - the committed event to inspect.
@@ -146,10 +148,21 @@ export function observeEvent(
       if (excerpt === '') return undefined
       return { ...base, observedKind, label: `[${observedKind} ${session.id} #${String(event.seq)}]`, excerpt }
     }
-    case 'assistant/message': {
-      const excerpt = truncate(contentText(event.data.message.content), budget)
+    case 'turn/end': {
+      if (event.data.reason.kind !== 'completed' && event.data.reason.kind !== 'max-tokens') return undefined
+      const final = session.events.findLast((candidate): candidate is SessionEvent<'assistant/message'> =>
+        candidate.type === 'assistant/message' && candidate.data.turn === event.data.turn)
+      if (final === undefined || final.data.message.content.some(block => block.type === 'tool-call')) return undefined
+      const excerpt = truncate(final.data.message.content
+        .flatMap(block => block.type === 'text' && block.text.trim() !== '' ? [block.text] : [])
+        .join('\n').trim(), budget)
       if (excerpt === '') return undefined
-      return { ...base, observedKind: 'assistant', label: `[assistant ${session.id} #${String(event.seq)}]`, excerpt }
+      return {
+        ...base,
+        observedKind: 'assistant',
+        label: `[assistant-final ${session.id} turn ${String(event.data.turn)} #${String(event.seq)} ${event.data.reason.kind}]`,
+        excerpt,
+      }
     }
     case 'goal/change': {
       const data = event.data

@@ -30,6 +30,7 @@ const EXPECTED = join(SNAPSHOT_DIR, 'flow.expected.json')
 const TARGET_SESSION_ID = SessionId('system-supervisor-flow-target')
 const DIRECTORY_CALL_ID = CallId('supervisor-flow-directory')
 const COMMAND_CALL_ID = CallId('supervisor-flow-command')
+const TARGET_TOOL_CALL_ID = CallId('supervisor-flow-target-tool')
 const INITIAL_TEXT = 'initial target activity'
 const COMMAND_TEXT = 'complete the supervisor command'
 const INITIAL_RESULT = 'TARGET_INITIAL_COMPLETE'
@@ -124,7 +125,14 @@ class SupervisorFlowAdapter extends LlmAdapter {
     if (options.sessionId === TARGET_SESSION_ID) {
       const text = requestText(options)
       if (text.includes(COMMAND_TEXT)) {
-        for (const chunk of textChunks(COMMAND_RESULT)) yield chunk
+        const result = lastToolResult(options)
+        if (result?.toolCallId === TARGET_TOOL_CALL_ID) {
+          for (const chunk of textChunks(COMMAND_RESULT)) yield chunk
+        } else {
+          for (const chunk of toolCallChunks(TARGET_TOOL_CALL_ID, 'todo_write', {
+            todos: [{ content: 'Record Supervisor flow execution', status: 'completed' }],
+          })) yield chunk
+        }
         return
       }
       await this.initialGate.promise
@@ -248,6 +256,10 @@ it('snapshots a usable Host directory-command-observation loop', async () => {
       .join('\n')
       .replace(/#\d+/g, '#{{seq}}')
       .replace(/at=\d+/g, 'at={{timestamp}}')
+    const observedIntermediateToolCall = supervisor.session.events.some(event => event.type === 'user/message'
+      && event.data.source.kind === 'supervisor-observation'
+      && event.data.content.some(block => block.type === 'text' && block.text.includes('[tool-call todo_write]')))
+    expect(observedIntermediateToolCall).toBe(false)
     if (adapter.supervisorSystem === undefined) throw new Error('model never received a supervisor system prompt')
     if (adapter.supervisorToolSchemas === undefined) throw new Error('model never received supervisor tool schemas')
     const durableToolEvents: Array<{
@@ -299,6 +311,7 @@ it('snapshots a usable Host directory-command-observation loop', async () => {
       },
       targetAssistantMessages: assistantTexts(targetHandle.agent.session),
       supervisorCompletionObservation: observationText,
+      supervisorObservedIntermediateToolCall: observedIntermediateToolCall,
       supervisorObservedCompletion: assistantTexts(supervisor.session).includes(OBSERVED_RESULT),
       durableSupervisorToolEvents: durableToolEvents,
     }

@@ -34,19 +34,19 @@ describe('supervisor configuration', () => {
 })
 
 describe('resolveAgentOptions', () => {
-  it('prefers explicit config, then the default model, then an empty route', () => {
+  it('prefers explicit config, then the default model, and rejects incomplete routing', () => {
     const ctx = new Context()
-    expect(resolveAgentOptions(ctx, {})).toEqual({})
+    expect(() => resolveAgentOptions(ctx, {})).toThrow('no complete model route')
+    expect(() => resolveAgentOptions(ctx, { provider: 'explicit' })).toThrow('must be configured together')
+    expect(() => resolveAgentOptions(ctx, { model: 'explicit-m' })).toThrow('must be configured together')
     expect(resolveAgentOptions(ctx, { provider: 'explicit', model: 'explicit-m' }))
       .toEqual({ provider: 'explicit', model: 'explicit-m' })
-    // A partial route (provider without model) is not a complete explicit route.
-    expect(resolveAgentOptions(ctx, { provider: 'explicit' })).toEqual({})
 
     ctx.provide('agentDefaultModel', {
       currentSelection: () => ({ provider: 'default', model: 'default-m' }),
     })
     expect(resolveAgentOptions(ctx, {})).toEqual({ provider: 'default', model: 'default-m' })
-    expect(resolveAgentOptions(ctx, { provider: 'explicit' })).toEqual({ provider: 'default', model: 'default-m' })
+    expect(() => resolveAgentOptions(ctx, { provider: 'explicit' })).toThrow('must be configured together')
     expect(resolveAgentOptions(ctx, { provider: 'explicit', model: 'explicit-m' }))
       .toEqual({ provider: 'explicit', model: 'explicit-m' })
   })

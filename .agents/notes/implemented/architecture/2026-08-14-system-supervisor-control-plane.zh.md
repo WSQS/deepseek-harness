@@ -17,15 +17,15 @@ Status: implemented
 1. 由 Host 持有的 **Supervisor Runtime** 负责身份、发现、观察、命令准入与生命周期。
 2. 一个专用 AI **Supervisor Session** 接收 Host 注入的模型接口，并执行规划、委派、协调与汇总。
 
-已发布的 Web profile 以 `enabled: false` 挂载 `@deepseek-ai/dsh-host-system-supervisor`。启用该行后，运行时会在 Host settings 中铸造并持久化一个 UUID，以该精确 id 创建或恢复会话，并在其 Agent scope 内挂载 `system-supervisor` preset。preset 从不授予或证明 supervisor 权威，而创建或恢复本身也不会启动模型 turn。
+已发布的 Web profile 以 `enabled: false` 挂载 `@deepseek-ai/dsh-host-system-supervisor`。启用该行后，运行时会在 Host settings 中铸造并持久化一个 UUID，以该精确 id 创建会话，并在其 Agent scope 内挂载 `system-supervisor` preset。恢复前，持久 header 必须继续记录保留的 Supervisor 工作区、固定 preset、无 fork 或 subagent 血缘以及顶层委派深度；被重定向或过期的 settings id 会让启动失败，而恢复始终挂载固定 preset。preset 从不授予或证明 supervisor 权威，创建或恢复本身也不会启动模型 turn。
 
-观察平面消费 Host 内其他所有会话已提交的 `session/event` 记录。它选择有界的 human、coordinator、subagent-report 与 subagent-settled 输入、最终 assistant 输出和 goal 状态变更；按目标序列号去重；施加批次、摘录、积压与投递间隔上限；并向 Supervisor Session 追加一条持久的 `supervisor-observation` user 消息。工具流、合成上下文、Supervisor 命令、Supervisor Session 自身与 Team Manager 镜像都会被排除，以防放大和回声。
+观察平面消费 Host 内其他所有会话已提交的 `session/event` 记录。它选择有界的 human、coordinator、subagent-report 与 subagent-settled 输入、只在匹配 `turn/end` 提交时选取的终态文本 assistant 输出，以及 goal 状态变更；按目标序列号去重；施加批次、摘录、积压与投递间隔上限；并向 Supervisor Session 追加一条持久的 `supervisor-observation` user 消息。中间 assistant 工具调用步骤、仅含 reasoning 的输出、工具流、合成上下文、Supervisor 命令、Supervisor Session 自身与 Team Manager 镜像都会被排除，以防产生虚假完成信号、披露 reasoning、放大和回声。
 
 `supervisor_list_sessions` 暴露一个严格只读、有界、按最新创建时间优先排序的目录，由每个工作区中的存活 Agent 状态与持久 session-query 记录组装而成。每行精确披露 liveness、persistence、archive 状态、Agent 状态、preset、origin、创建时间、cwd、title 与血缘元数据。只有当 `origin === 'subagent'` 时，`parentSession` 才是直接 subagent 父级；否则它可能是 fork 血缘。
 
 `supervisor_send_message` 只接受来自精确专用 Supervisor Agent 的调用，并拒绝自身目标或缺失的存活 Agent。普通 Agent 准入会认证精确注册表条目并调用 `Agent.followup()`；其同步发送准入要么持久插入 FIFO 下一轮消息，要么在生命周期 dispose 开始后拒绝。注册表可能在 drain 期间仍保留 Agent 可见，因此仅凭注册表存活状态绝不授权插入。基于会话的 subagent 经过进程内、由 Host 铸造的 `SupervisorAuthority` 与 subagent continuation manager 路由；该管理器只接受存活 continuable activation，并拒绝 one-shot、正在关闭、冷态与未授权目标。运行时 dispose 会撤销该权威。
 
-成功接收的命令会在目标 inbox 中持久插入一条带标识的消息，来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`，其中 `commandId` 是工具调用 `CallId`；之后领取时，同一消息被记录为 `user/message`。工具报告 inbox 插入，而不是任务完成，目标之后的取消仍可能丢弃尚未领取的工作。目标保留既有 sandbox、approval、文件系统、生命周期、settlement 与父级所有权；它随后产生的 assistant 输出通过普通观察中继返回。
+成功接收的命令会在目标 inbox 中持久插入一条带标识的消息，来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`，其中 `commandId` 是工具调用 `CallId`；之后领取时，同一消息被记录为 `user/message`。工具报告 inbox 插入，而不是任务完成，目标之后的取消仍可能丢弃尚未领取的工作。目标保留既有 sandbox、approval、文件系统、生命周期、settlement 与父级所有权；后续终态文本回答会在其 turn ending 提交后通过普通观察中继返回。
 
 Supervisor Session 的持久日志、goal 与 todo 状态仍是当前协调记录。独立 Assignment ledger、冷会话命令或恢复、跨进程协调、API 控制接口、scheduler 与专用 GUI 面板不属于本决策。
 
@@ -53,20 +53,20 @@ Supervisor Session 的持久日志、goal 与 todo 状态仍是当前协调记�
 
 ## 后果
 
-- 系统权威由 Host 持有且 fail-closed；复制 prompt、preset 或日志不能创建另一个 supervisor。
+- 系统权威由 Host 持有且 fail-closed；复制 prompt、preset 或日志不能创建另一个 supervisor，把 settings id 重定向到元数据不匹配的持久会话也不能任命一个。
 - 操作者可以启用一个可用的中央管理者，而功能关闭时普通会话行为保持不变。
 - 发现覆盖存活与持久会话，而命令准入有意更窄，仅支持存活目标。
 - 命令绝不操纵正在执行的 turn；它们插入后续 FIFO 工作，并保留目标既有的安全与所有权策略，包括取消未领取输入的能力。
 - 命令 id 提供持久审计关联，但由于没有 assignment disposition ledger，Supervisor 必须避免会产生歧义的重叠命令。
-- 观察是有界的已提交活动，不是完整历史重放；溢出会被披露，目标更早的历史不会回填。
+- 观察是有界的已提交活动，不是完整历史重放；终态 assistant 文本会等待权威 turn ending，溢出会被披露，目标更早的历史不会回填。
 - 身份、存活准入、观察高水位与权威撤销都在进程内，不协调共享同一存储的多个 Host。
 
 ## 验证
 
-- `packages/host/system-supervisor/tests/` 证明持久身份、有界观察、完整目录渲染、scope 工具、精确调用方检查、直接 Agent 投递、subagent 路由与权威撤销。
+- `packages/host/system-supervisor/tests/` 证明首次使用与重启身份、持久 header 重定向拒绝、启动拒绝与启动／dispose 回滚、终态输出选择、中间工具调用与仅 reasoning 输出排除、有界观察、完整目录渲染、scope 工具、精确调用方检查、直接 Agent 投递、subagent 路由与权威撤销。
 - `packages/subagent/subagent/tests/supervisor-followup.spec.ts` 证明存活 continuation 准入与 fail-closed 权威。
 - `apps/cli/tests/web-agent-presets.e2e.ts` 证明 preset 提供行为但不授予 Host 专属工具。
-- `apps/web/tests/system-supervisor-flow.snapshot.ts` 以 keyless 方式启动已发布 Web Loader 组合，并快照目录发现、命令接收、持久目标来源、FIFO 下一轮执行与目标完成观察。
+- `apps/web/tests/system-supervisor-flow.snapshot.ts` 以 keyless 方式启动已发布 Web Loader 组合，并快照目录发现、命令接收、持久目标来源、FIFO 下一轮执行，以及只在 turn 完成后观察到的终态目标输出。
 - `packages/util/atomic-write/tests/atomic-write.spec.ts` 证明共享 writer 会对有界的瞬时目标句柄竞争重试；System Supervisor runtime 测试证明首次身份通过真实 settings provider 持久化并在重启后复用。
 
 ## 参考

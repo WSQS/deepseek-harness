@@ -1,6 +1,6 @@
 /** End-to-end behavior of the Host system supervisor over a real agent loop. */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -26,6 +26,7 @@ interface Bench {
   persistenceRoot: string
   settingsPath: string
   pluginFiber: Fiber | undefined
+  pluginTask: (Fiber & PromiseLike<Fiber>) | undefined
   mountedPresets: string[]
 }
 
@@ -56,6 +57,9 @@ afterAll(() => {
 async function setup(
   enable: Partial<SystemSupervisor.Config> | false,
   reuse?: { persistenceRoot: string; settingsPath: string },
+  presetMount?: () => Promise<void>,
+  deferPlugin = false,
+  route: 'mock' | 'provider-only' | 'none' = 'mock',
 ): Promise<Bench> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -71,21 +75,27 @@ async function setup(
   // shipped preset itself is composed under the real Web roster elsewhere.
   const mountedPresets: string[] = []
   ctx.provide('agentPresets', {
-    mount: async (_agentCtx: Context, id: string): Promise<void> => { mountedPresets.push(id) },
+    mount: async (_agentCtx: Context, id: string): Promise<void> => {
+      mountedPresets.push(id)
+      await presetMount?.()
+    },
   })
-  let pluginFiber: Fiber
-  if (enable === false) {
-    pluginFiber = await ctx.plugin(SystemSupervisor, { enabled: false })
-  } else {
-    pluginFiber = await ctx.plugin(SystemSupervisor, {
+  let pluginFiber: Fiber | undefined
+  let pluginTask: (Fiber & PromiseLike<Fiber>) | undefined
+  const routeConfig = route === 'mock'
+    ? { provider: 'mock', model: 'mock' }
+    : route === 'provider-only' ? { provider: 'mock' } : {}
+  const pending = enable === false
+    ? ctx.plugin(SystemSupervisor, { enabled: false })
+    : ctx.plugin(SystemSupervisor, {
       enabled: true,
-      provider: 'mock',
-      model: 'mock',
       maxBatchSize: 1,
+      ...routeConfig,
       ...enable,
     })
-  }
-  const bench: Bench = { ctx, adapter, persistenceRoot, settingsPath, pluginFiber, mountedPresets }
+  if (deferPlugin) pluginTask = pending
+  else pluginFiber = await pending
+  const bench: Bench = { ctx, adapter, persistenceRoot, settingsPath, pluginFiber, pluginTask, mountedPresets }
   benches.push(bench)
   return bench
 }
@@ -97,6 +107,35 @@ async function supervisor(bench: Bench) {
     if (agent === undefined) throw new Error('no supervisor agent yet')
     return agent
   })
+}
+
+/** Restart over a settings id redirected to one deliberately supplied persisted header. */
+async function redirectedIdentity(meta: {
+  cwd?: string
+  parentSession?: SessionId
+  seedLength?: number
+  origin?: 'subagent'
+  delegationDepth?: number
+  agentPreset?: string
+}): Promise<Bench> {
+  const first = await setup(false)
+  const redirectedId = SessionId('00000000-0000-4000-8000-000000000001')
+  const redirected = await first.ctx.agents.create({
+    sessionId: redirectedId,
+    meta,
+    agentOptions: { provider: 'mock', model: 'mock' },
+  })
+  redirected.agent.session.append('user/message', createUserMessage({
+    content: [{ type: 'text', text: 'persist redirected identity fixture' }],
+    source: { kind: 'user' },
+  }), { surfaceOp: 'append' })
+  await first.ctx.sessions.flush(redirected.agent.session)
+  await redirected.dispose()
+  const reuse = { persistenceRoot: first.persistenceRoot, settingsPath: first.settingsPath }
+  await first.ctx.fiber.dispose()
+  benches.splice(benches.indexOf(first), 1)
+  writeFileSync(first.settingsPath, `system-supervisor:\n  sessionId: ${redirectedId}\n`)
+  return setup({}, reuse, undefined, true)
 }
 
 describe('system supervisor', () => {
@@ -112,6 +151,16 @@ describe('system supervisor', () => {
     expect(bench.adapter.requests).toHaveLength(0)
   })
 
+  it.each([
+    ['provider-only', 'provider and model must be configured together'],
+    ['none', 'no complete model route is configured'],
+  ] as const)('fails enabled plugin startup for an unusable model route', async (route, message) => {
+    const bench = await setup({}, undefined, undefined, true, route)
+    await expect(Promise.resolve(bench.pluginTask!)).rejects.toThrow(message)
+    expect(bench.mountedPresets).toEqual([])
+    expect(bench.ctx.agents.list()).toHaveLength(0)
+  })
+
   it('creates one dedicated idle supervisor composed from the shipped preset, without starting a turn', async () => {
     const bench = await setup({})
     const agent = await supervisor(bench)
@@ -123,6 +172,30 @@ describe('system supervisor', () => {
     expect(agent.session.events.some(event => event.type === 'turn/start')).toBe(false)
     expect(agent.session.events.some(event => event.type === 'subagent/manager-mode' || event.type.startsWith('supervisor/'))).toBe(false)
     expect(bench.adapter.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['an ordinary preset', () => ({
+      cwd: join(dshHome ?? '', 'workspaces', 'system-supervisor'),
+      agentPreset: 'standard',
+    })],
+    ['another workspace', () => ({
+      cwd: join(dshHome ?? '', 'workspaces', 'ordinary'),
+      agentPreset: 'system-supervisor',
+    })],
+    ['fork or subagent lineage', () => ({
+      cwd: join(dshHome ?? '', 'workspaces', 'system-supervisor'),
+      parentSession: SessionId('parent'),
+      seedLength: 0,
+      origin: 'subagent' as const,
+      delegationDepth: 1,
+      agentPreset: 'system-supervisor',
+    })],
+  ])('rejects a persisted settings id redirected to %s', async (_name, meta) => {
+    const bench = await redirectedIdentity(meta())
+    await expect(Promise.resolve(bench.pluginTask!)).rejects.toThrow('does not identify the dedicated Supervisor Session')
+    expect(bench.mountedPresets).toEqual([])
+    expect(bench.ctx.agents.list()).toHaveLength(0)
   })
 
   it('injects the Host directory and command tools into the dedicated supervisor session only', async () => {
@@ -209,6 +282,25 @@ describe('system supervisor', () => {
     const other = bench.ctx.sessions.create(SessionId('other'))
     other.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'after revoke' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
     expect(observed).toHaveLength(0)
+  })
+
+  it('rolls back a handle whose startup finishes after plugin disposal begins', async () => {
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const bench = await setup({}, undefined, async () => {
+      entered.resolve(undefined)
+      await release.promise
+    }, true)
+    await entered.promise
+
+    const pluginOutcome = Promise.resolve(bench.pluginTask!).then(() => undefined, () => undefined)
+    const disposal = bench.pluginTask!.dispose()
+    release.resolve(undefined)
+    await Promise.all([pluginOutcome, disposal])
+
+    expect(bench.ctx.agents.list()).toHaveLength(0)
+    expect(bench.ctx.tools.get(SUPERVISOR_LIST_SESSIONS_TOOL)).toBeUndefined()
+    expect(bench.ctx.tools.get(SUPERVISOR_SEND_MESSAGE_TOOL)).toBeUndefined()
   })
 
   it('restores the same supervisor session after a restart without auto-turning', async () => {

@@ -1897,7 +1897,7 @@ web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可�
 
 ### `supervisor_send_message`
 
-把一条由 Host 授权的命令作为下一次 FIFO turn 发送给另一个存活会话。支持的目标是唤醒准入仍开放的存活普通 Agent（包括顶层与 fork 会话），以及存活的 continuable subagent。目标正在工作时，命令等待其当前 turn 完成，因此不会操纵已经开始的工作。冷会话、one-shot subagent、正在关闭的目标与 Supervisor Session 自身都会被拒绝且绝不恢复。准入表示持久 inbox 插入，而不是执行；目标之后的取消可能丢弃尚未领取的工作。它返回 command 与目标 message id；目标回答之后通过 supervisor observation 流到达。失败表示消息没有被投递。目标保留既有 sandbox、approval、文件系统、生命周期与 settlement 策略。
+把一条由 Host 授权的命令作为下一次 FIFO turn 发送给另一个存活会话。支持的目标是唤醒准入仍开放的存活普通 Agent（包括顶层与 fork 会话），以及存活的 continuable subagent。目标正在工作时，命令等待其当前 turn 完成，因此不会操纵已经开始的工作。冷会话、one-shot subagent、正在关闭的目标与 Supervisor Session 自身都会被拒绝且绝不恢复。准入表示持久 inbox 插入，而不是执行；目标之后的取消可能丢弃尚未领取的工作。它返回 command 与目标 message id；终态文本回答只有在目标 turn 结束后才会通过观察流到达，中间 assistant 工具调用步骤不属于完成观察。失败表示消息没有被投递。目标保留既有 sandbox、approval、文件系统、生命周期与 settlement 策略。
 
 ```json
 {

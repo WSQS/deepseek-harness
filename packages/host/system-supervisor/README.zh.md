@@ -2,17 +2,17 @@
 
 [English](README.md) | 中文
 
-由 Host 持有的 System Supervisor 是一个双平面构造：一个 Host 控制平面运行时加上一个专用 AI Supervisor Session。启用后，运行时维护该会话的持久身份、创建或恢复它、把其他会话已提交活动的有界流中继进它的 inbox，并注入仅由 Host 授予的发现与命令工具。preset 只提供模型行为，绝不授予权威；复制或选择 `system-supervisor` 不能创建另一个 System Supervisor。
+由 Host 持有的 System Supervisor 是一个双平面构造：一个 Host 控制平面运行时加上一个专用 AI Supervisor Session。启用后，运行时维护该会话的持久身份、创建或恢复它、把其他会话已提交活动的有界流中继进它的 inbox，并注入仅由 Host 授予的发现与命令工具。恢复的身份必须继续使用保留工作区、`system-supervisor` preset 与顶层来源；不匹配时启动失败。preset 只提供模型行为，绝不授予权威，因此复制或选择它不能创建另一个 System Supervisor。
 
 观察与发现覆盖当前 Host 的每个工作区。`supervisor_list_sessions` 返回一个有界、按最新创建时间优先排序的目录，其中包含存活与已持久化的顶层、fork 和 subagent 会话。该目录严格只读：它绝不恢复、唤醒或写入目标，也不读取 session-query 已拥有的 title 投影之外的目标日志。
 
 该目录会有意把每个所列会话的绝对 `cwd` 与由日志推导的 `title` 发送给 Supervisor Session 所配置的模型提供方；这不会授予这些字段之外的文件或日志访问权。必须结合 `origin` 解释 `parentSession`：当 `origin === 'subagent'` 时，它是持久的 subagent 直接父边；否则它可能描述 fork 血缘，而不是工作者树边。
 
-`supervisor_send_message` 向另一个存活会话发送一条下一轮命令。唤醒发送仍开放的存活普通 Agent 通过自身 inbox 接收；基于会话的 subagent 则经过 supervisor continuation 准入，并且必须是存活的 continuable subagent。冷会话、one-shot subagent、正在关闭的目标以及 Supervisor Session 自身都会被拒绝且绝不恢复。准入成功会持久插入一条带标识的 inbox 消息，其来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`，其中 `commandId` 是 Supervisor 的工具调用 id；目标领取该消息时，同一消息成为其 `user/message`。工具在插入后返回，不等待目标回答。目标之后的取消仍可能丢弃尚未领取的工作，因此要用随后通过观察流返回的目标输出来确认执行。
+`supervisor_send_message` 向另一个存活会话发送一条下一轮命令。唤醒发送仍开放的存活普通 Agent 通过自身 inbox 接收；基于会话的 subagent 则经过 supervisor continuation 准入，并且必须是存活的 continuable subagent。冷会话、one-shot subagent、正在关闭的目标以及 Supervisor Session 自身都会被拒绝且绝不恢复。准入成功会持久插入一条带标识的 inbox 消息，其来源为 `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`，其中 `commandId` 是 Supervisor 的工具调用 id；目标领取该消息时，同一消息成为其 `user/message`。工具在插入后返回，不等待目标回答。目标之后的取消仍可能丢弃尚未领取的工作，因此要用目标 turn 结束后才返回的终态文本确认执行。
 
-目标保留既有的 sandbox、approval、文件系统、生命周期与 settlement 策略。Supervisor 命令不能扩大权威、取得父级所有权、重定向 settlement，也不能绕过 `approval=never` 决定。命令本身被观察选择排除以防回声，而目标随后产生的 assistant 输出仍可被观察。
+目标保留既有的 sandbox、approval、文件系统、生命周期与 settlement 策略。Supervisor 命令不能扩大权威、取得父级所有权、重定向 settlement，也不能绕过 `approval=never` 决定。命令本身被观察选择排除以防回声。后续仅含文本的 assistant 回答会在其成功或达到 token 上限的 turn ending 提交时变为可观察；中间 assistant 工具调用步骤不会被报告为完成。
 
-监督者身份由 Host 持有且持久，不通过日志标记或 preset 自证。首次使用时，运行时铸造一个 UUID，把它持久化进 `system-supervisor` settings 段，并以该精确 id 创建会话；之后启动时恢复同一会话。创建与恢复都不会启动 turn——只有用户消息或真实观察批次才会唤醒 Supervisor。
+监督者身份由 Host 持有且持久，不通过日志标记或 preset 自证。首次使用时，运行时铸造一个 UUID，把它持久化进 `system-supervisor` settings 段，并以该精确 id 创建会话。之后启动时，只有当持久 header 仍记录保留的 Supervisor 工作区、`system-supervisor` preset、无 fork 或 subagent 血缘以及顶层委派深度时才会恢复；否则启动失败且不会挂载 Agent。创建与恢复都不会启动 turn——只有用户消息或真实观察批次才会唤醒 Supervisor。
 
 该功能**默认关闭**（`enabled: false`）。关闭时插件不挂载运行时、不创建会话，也不注入工具，因此普通会话行为保持不变。
 
@@ -26,7 +26,7 @@
     enabled: true
 ```
 
-Supervisor 使用部署的默认模型路由。如果没有默认路由，请在同一行同时设置 `provider` 与 `model`。重启后，专用 `system-supervisor` 会话会出现在普通会话列表中，可以像其他会话一样打开。
+Supervisor 使用部署的默认模型路由。如果没有默认路由，请在同一行同时设置 `provider` 与 `model`。重启后，专用 `system-supervisor` 会话会出现在普通会话列表中，可以像其他会话一样打开。如果工作区分组隐藏了保留工作区，请选择 **View options → In one list**。
 
 ## 配置
 
@@ -40,7 +40,7 @@ Supervisor 使用部署的默认模型路由。如果没有默认路由，请在
 | `maxPendingRecords` | `512` | 丢弃最旧记录前的中继积压上限。 |
 | `minDeliveryIntervalMs` | `1000` | 两次观察投递之间的最小毫秒间隔。 |
 
-观察选择覆盖其他会话中来源为 human、coordinator、subagent-report 与 subagent-settled 的 `user/message`、最终 `assistant/message` 以及 `goal/change` 状态变更。流式 chunk、工具事件、合成 plugin 上下文、Supervisor 命令、Supervisor Session 自身以及 Team Manager 观察镜像都会被排除。中继按每个会话的序列号去重，在溢出时丢弃最旧记录，并在下一次投递中报告丢弃数量。
+观察选择覆盖其他会话中来源为 human、coordinator、subagent-report 与 subagent-settled 的 `user/message`、在已提交 `turn/end` 上选取的终态文本 assistant 回答，以及 `goal/change` 状态变更。中间 assistant 工具调用步骤、仅含 reasoning 的输出、流式 chunk、工具事件、合成 plugin 上下文、Supervisor 命令、Supervisor Session 自身以及 Team Manager 观察镜像都会被排除。中继按每个会话的序列号去重，在溢出时丢弃最旧记录，并在下一次投递中报告丢弃数量。
 
 ## 模型体验
 
@@ -80,7 +80,7 @@ Supervisor 使用部署的默认模型路由。如果没有默认路由，请在
 
 #### Token 影响
 
-固定 schema 成本，加上命令消息以及简短的准入成功或失败结果。目标回答之后作为独立观察到达。
+固定 schema 成本，加上命令消息以及简短的准入成功或失败结果。目标的终态文本回答会在 turn ending 提交后作为独立观察到达。
 
 #### KV Cache 影响
 

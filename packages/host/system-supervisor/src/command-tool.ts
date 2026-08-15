@@ -68,7 +68,8 @@ export function registerSupervisorCommandTool(
       + 'work already underway. Cold sessions, one-shot subagents, closing targets, and the '
       + 'Supervisor Session itself are rejected and never resumed. Acceptance means durable inbox insertion, not '
       + 'execution: later target cancellation can discard unclaimed work. It returns command and target message ids; '
-      + 'the target answer arrives later through the supervisor observation stream. A failure means the message was '
+      + 'a terminal text answer arrives through the observation stream only after the target turn ends, while intermediate '
+      + 'assistant tool-call steps are not completion observations. A failure means the message was '
       + 'not delivered. The target keeps its existing sandbox, approval, filesystem, lifecycle, and '
       + 'settlement policy.',
     parameters: {

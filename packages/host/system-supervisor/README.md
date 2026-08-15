@@ -2,17 +2,17 @@
 
 English | [中文](README.zh.md)
 
-The Host-owned System Supervisor is a two-plane construct: one Host control-plane runtime plus one dedicated AI Supervisor Session. When enabled, the runtime maintains the session's durable identity, creates or resumes it, relays a bounded stream of other sessions' committed activity into its inbox, and injects Host-only discovery and command tools. The preset supplies model behavior but never grants authority; copying or selecting `system-supervisor` cannot create another System Supervisor.
+The Host-owned System Supervisor is a two-plane construct: one Host control-plane runtime plus one dedicated AI Supervisor Session. When enabled, the runtime maintains the session's durable identity, creates or resumes it, relays a bounded stream of other sessions' committed activity into its inbox, and injects Host-only discovery and command tools. A resumed identity must retain the reserved workspace, the `system-supervisor` preset, and top-level provenance; a mismatch fails startup. The preset supplies model behavior but never grants authority, so copying or selecting it cannot create another System Supervisor.
 
 Observation and discovery cover every workspace of the current Host. `supervisor_list_sessions` returns a bounded, newest-first directory of live and persisted top-level, forked, and subagent sessions. The directory is read-only: it never resumes, wakes, writes, or reads a subject log beyond the title projection already owned by session-query.
 
 The directory intentionally sends each listed session's absolute `cwd` and log-derived `title` to the Supervisor Session's configured model provider; it grants no file or log access beyond those fields. Interpret `parentSession` together with `origin`: when `origin === 'subagent'`, it is the durable direct subagent parent; otherwise it may describe fork lineage rather than a worker-tree edge.
 
-`supervisor_send_message` sends one next-turn command to another live session. A live ordinary Agent whose waking sends remain open accepts through its inbox; a session-backed subagent routes through supervisor continuation admission and must be a live continuable subagent. Cold sessions, one-shot subagents, closing targets, and the Supervisor Session itself are rejected and never resumed. Acceptance durably inserts an identified inbox message with source `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`, where `commandId` is the Supervisor tool-call id; when the target claims it, the same message becomes its `user/message`. The tool returns after insertion, not after the target answers. Later target cancellation can discard unclaimed work, so execution is confirmed by the target output that returns through the observation stream.
+`supervisor_send_message` sends one next-turn command to another live session. A live ordinary Agent whose waking sends remain open accepts through its inbox; a session-backed subagent routes through supervisor continuation admission and must be a live continuable subagent. Cold sessions, one-shot subagents, closing targets, and the Supervisor Session itself are rejected and never resumed. Acceptance durably inserts an identified inbox message with source `{ kind: 'supervisor', form: 'relay', senderSessionId, commandId }`, where `commandId` is the Supervisor tool-call id; when the target claims it, the same message becomes its `user/message`. The tool returns after insertion, not after the target answers. Later target cancellation can discard unclaimed work, so execution is confirmed by terminal target text that returns only after its turn ends.
 
-The target retains its existing sandbox, approval, filesystem, lifecycle, and settlement policy. A Supervisor command cannot widen authority, take parent ownership, redirect settlement, or bypass an `approval=never` decision. The command itself is excluded from observation to prevent echo, while the target's later assistant output remains observable.
+The target retains its existing sandbox, approval, filesystem, lifecycle, and settlement policy. A Supervisor command cannot widen authority, take parent ownership, redirect settlement, or bypass an `approval=never` decision. The command itself is excluded from observation to prevent echo. A later text-only assistant answer becomes observable when its successful or max-token turn ending commits; intermediate assistant tool-call steps are not reported as completion.
 
-The supervisor identity is Host-owned and durable, not asserted by a log marker or preset. On first use the runtime mints a UUID, persists it in the `system-supervisor` settings section, and creates the session under that exact id; later starts restore the same session. Creation and resume never start a turn — only a user message or a real observation batch wakes the Supervisor.
+The supervisor identity is Host-owned and durable, not asserted by a log marker or preset. On first use the runtime mints a UUID, persists it in the `system-supervisor` settings section, and creates the session under that exact id. A later start resumes only when the persisted header still records the reserved Supervisor workspace, the `system-supervisor` preset, no fork or subagent lineage, and top-level delegation depth; otherwise startup fails without mounting the Agent. Creation and resume never start a turn — only a user message or a real observation batch wakes the Supervisor.
 
 The feature is **off by default** (`enabled: false`). With it disabled the plugin mounts no runtime, creates no session, and injects no tools, so ordinary session behavior remains unchanged.
 
@@ -26,7 +26,7 @@ Override the shipped Web row in a profile or home patch layer, then restart the 
     enabled: true
 ```
 
-The Supervisor uses the deployment's default model route. If no default route is configured, set both `provider` and `model` in the same row. After restart, the dedicated `system-supervisor` session appears in the ordinary session list and can be opened like any other session.
+The Supervisor uses the deployment's default model route. If no default route is configured, set both `provider` and `model` in the same row. After restart, the dedicated `system-supervisor` session appears in the ordinary session list and can be opened like any other session. If workspace grouping hides the reserved workspace, choose **View options → In one list**.
 
 ## Configuration
 
@@ -40,7 +40,7 @@ The Supervisor uses the deployment's default model route. If no default route is
 | `maxPendingRecords` | `512` | Relay backlog bound before oldest-record dropping. |
 | `minDeliveryIntervalMs` | `1000` | Minimum interval between observation deliveries. |
 
-Observation selection covers other sessions' human, coordinator, subagent-report, and subagent-settled `user/message` events, final `assistant/message` events, and `goal/change` status mutations. Streaming chunks, tool events, synthetic plugin context, Supervisor commands, the Supervisor Session itself, and Team Manager observation mirrors are excluded. The relay de-duplicates by per-session sequence, drops the oldest records on overflow, and reports the dropped count in the next delivery.
+Observation selection covers other sessions' human, coordinator, subagent-report, and subagent-settled `user/message` events, terminal text assistant answers selected at committed `turn/end`, and `goal/change` status mutations. Intermediate assistant tool-call steps, reasoning-only output, streaming chunks, tool events, synthetic plugin context, Supervisor commands, the Supervisor Session itself, and Team Manager observation mirrors are excluded. The relay de-duplicates by per-session sequence, drops the oldest records on overflow, and reports the dropped count in the next delivery.
 
 ## Model Experience
 
@@ -80,7 +80,7 @@ The generated [`supervisor_send_message(target_session_id, message)` schema](../
 
 #### Token effect
 
-Fixed schema cost plus the command message and a short acceptance or failure result. The target answer arrives later as a separate observation.
+Fixed schema cost plus the command message and a short acceptance or failure result. A terminal text target answer arrives later as a separate observation after its turn ending commits.
 
 #### KV Cache effect
 
