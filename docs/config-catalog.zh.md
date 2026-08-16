@@ -791,7 +791,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-host-session-reflector`
 
-需要：`agents` · `settings` · `sessionPersistence` · `agentPresets`
+需要：`agents` · `sessions` · `settings` · `sessionPersistence` · `agentPresets`
 
 ```ts config-catalog
 /** Plugin configuration. */

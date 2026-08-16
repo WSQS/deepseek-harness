@@ -789,7 +789,7 @@ Source: [`packages/host/frontend-static/src/index.ts:28`](../packages/host/front
 
 ## `@deepseek-ai/dsh-host-session-reflector`
 
-Requires: `agents` · `settings` · `sessionPersistence` · `agentPresets`
+Requires: `agents` · `sessions` · `settings` · `sessionPersistence` · `agentPresets`
 
 ```ts config-catalog
 /** Plugin configuration. */
