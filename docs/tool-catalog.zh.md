@@ -42,6 +42,7 @@
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`、`ctx.workflowEngine`、`ctx.systemPrompt`、`a calling Agent (exec.agent parents the script children)` | `tool/call`、`tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`、`web_search` | `ctx.tools`、`ctx.web`、`ctx.systemPrompt` | `tool/call`、`tool/result` | - | web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可见 schema 在更换后端时保持稳定。 |
 | `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions`、`supervisor_send_message` | `ctx.tools`、`ctx.sessionQuery (directory execution time)`、`ctx.workspaceRegistry (directory execution time)`、`ctx.agents (execution time)`、`ctx.subagents (command admission)` | `tool/call`、`tool/result`、`target agent/inbox/spliced on command acceptance`、`target user/message when the command is claimed` | - | 仅由 Host 运行时注入其唯一专用 Supervisor Session；两个工具都不属于 agent preset，因此复制 `system-supervisor` preset 永远得不到它们，且在该会话之外执行会 fail closed。目录严格只读。命令工具只准入唤醒准入开放的存活普通 Agent 与存活的 continuable subagent，从不恢复冷目标，并保留目标的 sandbox、approval、文件系统、生命周期与 settlement 策略。 |
+| `@deepseek-ai/dsh-host-session-reflector` | `reflector_list_sessions`、`reflector_read_events` | `ctx.tools`、`ctx.sessionQuery (execution time)`、`ctx.workspaceRegistry (list execution time)`、`ctx.agents (execution time)` | `tool/call`、`tool/result` | - | 仅由 Host 运行时注入其唯一专用 Reflector Session；两个工具都不属于 agent preset，因此复制 `session-reflector` preset 永远得不到它们，且在该会话之外执行会 fail closed。两个工具都严格只读：目录绝不恢复、唤醒或写入被列会话，而读取 fold 是被观察日志经隐私过滤的纯函数，绝不向其他会话 append、flush、followup 或注入。 |
 
 <a id="deepseek-aidsh-tool-ask-user"></a>
 
@@ -1922,3 +1923,83 @@ web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可�
 来源：[`packages/host/system-supervisor/src/command-tool.ts`](../packages/host/system-supervisor/src/command-tool.ts)
 
 仅由 Host 运行时注入其唯一专用 Supervisor Session；两个工具都不属于 agent preset，因此复制 `system-supervisor` preset 永远得不到它们，且在该会话之外执行会 fail closed。目录严格只读。命令工具只准入唤醒准入开放的存活普通 Agent 与存活的 continuable subagent，从不恢复冷目标，并保留目标的 sandbox、approval、文件系统、生命周期与 settlement 策略。
+
+<a id="deepseek-aidsh-host-session-reflector"></a>
+
+## `@deepseek-ai/dsh-host-session-reflector`
+
+### `reflector_list_sessions`
+
+列出当前 Host 全部工作区的每个会话——存活与已持久化、顶层与 subagent——作为一个有界、按最新创建时间优先排序的只读目录。用它来发现你可以通过 reflector_read_events 读取的会话。它绝不恢复、唤醒或写入任何被列会话，且除 title 外不读取任何被观察日志。每行携带 id、可选 title、cwd、parentSession、origin 与 agentPreset、创建时间、live/persisted 标志、Agent 状态（running、idle 或 absent）以及归档状态。只有当 origin 是 subagent 时，parentSession 才是 subagent 的直接父；否则它可能表示 fork 血缘。结果还报告 total 以及该有界页是否被截断。
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+来源：[`packages/host/session-reflector/src/list-sessions-tool.ts`](../packages/host/session-reflector/src/list-sessions-tool.ts)
+
+### `reflector_read_events`
+
+把一个主会话已提交的事件读取为有界、经隐私过滤的 fold，加上确定性循环健康信号。用它来检查会话的历史、当前目标与健康状态，而不恢复、唤醒或写入目标会话。每条摘录都经过跨会话可见性过滤：reasoning block、工具结果 payload、工具调用参数与图片数据绝不会出现。`range` 选择读取窗口（`last_n_turns` 需要 `n`；`seq_range` 需要 `from_seq`/`to_seq`）；`event_types` 限制返回哪些事件种类；`max_chars` 约束每条摘录。结果报告目标会话 id、捕获到的最高 seq、事件总数、是否有摘录被截断、最新目标（last-wins，清除后为 null）、确定性信号以及所选事件。`goal` 与 `signals` 汇总完整会话日志；`events` 反映所选范围。读取 Reflector Session 自身会被拒绝。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "description": "Session id of the main session whose committed log is read."
+    },
+    "range": {
+      "type": "string",
+      "description": "Read window; defaults to last_n_turns. last_n_turns selects the n highest turns and excludes events appended before the first turn; a session with no turns returns its complete log.",
+      "enum": [
+        "full",
+        "last_n_turns",
+        "seq_range"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "description": "Number of most recent turns to read; required when range is last_n_turns."
+    },
+    "from_seq": {
+      "type": "integer",
+      "description": "Inclusive lower seq bound; required when range is seq_range."
+    },
+    "to_seq": {
+      "type": "integer",
+      "description": "Inclusive upper seq bound; required when range is seq_range."
+    },
+    "event_types": {
+      "type": "array",
+      "description": "Subset of event types to return; defaults to every exposed type.",
+      "items": {
+        "type": "string",
+        "enum": [
+          "user/message",
+          "assistant/message",
+          "tool/call",
+          "goal/change",
+          "turn/start",
+          "turn/end"
+        ]
+      }
+    },
+    "max_chars": {
+      "type": "integer",
+      "description": "Per-excerpt character bound; defaults to, and never exceeds, the configured maximum."
+    }
+  },
+  "required": [
+    "session_id"
+  ]
+}
+```
+
+来源：[`packages/host/session-reflector/src/read-events-tool.ts`](../packages/host/session-reflector/src/read-events-tool.ts)
+
+仅由 Host 运行时注入其唯一专用 Reflector Session；两个工具都不属于 agent preset，因此复制 `session-reflector` preset 永远得不到它们，且在该会话之外执行会 fail closed。两个工具都严格只读：目录绝不恢复、唤醒或写入被列会话，而读取 fold 是被观察日志经隐私过滤的纯函数，绝不向其他会话 append、flush、followup 或注入。

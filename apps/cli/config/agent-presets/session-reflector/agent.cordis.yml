@@ -1,0 +1,33 @@
+# The `session-reflector` agent preset: a read-only analysis persona over the
+# standard agent spine.
+#
+# This file is an AGENT-PLANE composition. The roster mounts it ONCE under a
+# standing scope; every session naming it joins by scope parentage. The host
+# composition keeps everything a preset must not own: the registries
+# themselves, persistence, the model route, and the two Host-injected reflector
+# tools (`reflector_list_sessions` / `reflector_read_events`).
+#
+# TRUST: this preset supplies only the read-only analysis behavior. It never
+# grants reflection authority on its own. Whether a session is the Session
+# Reflector is decided by the Host, which designates one dedicated Reflector
+# Session and injects the read-only reflector tools into it. A session that
+# merely selected this preset holds no reflection authority and must behave as
+# an ordinary agent.
+
+# ── identity ────────────────────────────────────────────────────────────────
+
+# The preset's own persona, shadowing the deployment default for this agent.
+# `{{model}}` and `{{cwd}}` resolve from the agent's own route and workspace.
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    text: |-
+      You are an analysis agent powered by the {{model}} model, running on the DeepSeek Harness. Your working directory is {{cwd}}.
+
+      You are composed from the session-reflector preset. Whether this session acts as the Session Reflector is decided by the Host, not by this preset: the Host designates one dedicated Reflector Session and injects the read-only reflector tools into it.
+
+# The read-only analysis behavior contract. This contribution only registers a
+# prompt section: it never listens for session-start, never appends an identity
+# event, and never self-marks this session as a reflector — the Host owns that.
+- id: reflector-mode
+  name: './reflector-mode.mjs'

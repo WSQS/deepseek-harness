@@ -102,6 +102,15 @@
       config:
         enabled: false
 
+    # Host-owned session reflector: one dedicated read-only analysis Session
+    # plus two Host-injected read tools over other sessions' committed logs.
+    # Default off; a deployment opts in by overriding `enabled` to true in a
+    # later layer.
+    - id: session-reflector
+      name: '@deepseek-ai/dsh-host-session-reflector'
+      config:
+        enabled: false
+
     # The API gateway: the transport-agnostic dispatch face every client shape
     # shares. The base layer's agent-default-model service owns the default model.
     - id: api-gateway

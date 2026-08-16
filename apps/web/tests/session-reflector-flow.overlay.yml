@@ -1,0 +1,7 @@
+# Opt the shipped Host row into the keyless Session Reflector flow while keeping
+# the product default disabled. The route is supplied by the test at the LLM boundary.
+- id: session-reflector
+  config:
+    enabled: true
+    provider: reflector-test
+    model: reflector-test

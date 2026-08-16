@@ -347,6 +347,13 @@ function disposalOf(activation: Activation): Promise<void> | undefined {
 }
 
 /**
+ * The one completed-child wording marker the settlement summary carries.
+ * Consumers detect a "finished" settlement by this exact substring; it is
+ * exported so they import the authoritative phrase instead of hardcoding it.
+ */
+export const SUBAGENT_SETTLED_FINISHED_MARKER = 'finished and will do no further work'
+
+/**
  * One line telling a parent that a background child is finished and why, in
  * the parent's own task vocabulary.
  * @param childId - the durable child the parent knows by id.
@@ -357,7 +364,7 @@ function settlementSummary(childId: SessionId, stopReason: SubagentResult['stopR
   const subject = `Background subagent ${childId}`
   switch (stopReason) {
     case 'completed':
-      return `${subject} finished and will do no further work unless you send it more.`
+      return `${subject} ${SUBAGENT_SETTLED_FINISHED_MARKER} unless you send it more.`
     case 'aborted':
       return `${subject} was stopped before it finished.`
     case 'max-tokens':

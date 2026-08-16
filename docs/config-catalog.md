@@ -785,6 +785,34 @@ export interface Config {
 
 Source: [`packages/host/frontend-static/src/index.ts:28`](../packages/host/frontend-static/src/index.ts)
 
+<a id="deepseek-aidsh-host-session-reflector"></a>
+
+## `@deepseek-ai/dsh-host-session-reflector`
+
+Requires: `agents` · `sessions` · `settings` · `sessionPersistence` · `agentPresets`
+
+```ts config-catalog
+/** Plugin configuration. */
+export interface Config {
+  /** Master switch; false (the default) leaves the default mode untouched. */
+  enabled?: boolean
+  /** Optional provider route; pair it with {@link model}, or the deployment default is used. */
+  provider?: string
+  /** Optional model id; pair it with {@link provider}, or the deployment default is used. */
+  model?: string
+  /** Ceiling on the read tool's per-excerpt `max_chars` argument. */
+  maxReadChars?: number
+  /** Consecutive blocked/error/max-token turns (no human message between) that signal a failure loop. */
+  consecutiveFailureTurns?: number
+  /** Injected `repeat-tool-reminder` notices that signal a reminder loop. */
+  repeatReminderCount?: number
+  /** Consecutive identical tool calls that signal a repeat-call loop. */
+  repeatToolCallCount?: number
+}
+```
+
+Source: [`packages/host/session-reflector/src/index.ts:98`](../packages/host/session-reflector/src/index.ts)
+
 <a id="deepseek-aidsh-host-system-supervisor"></a>
 
 ## `@deepseek-ai/dsh-host-system-supervisor`
