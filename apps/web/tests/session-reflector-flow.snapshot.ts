@@ -18,7 +18,7 @@ import {
   REFLECTOR_LIST_SESSIONS_TOOL,
   REFLECTOR_READ_EVENTS_TOOL,
   REFLECTOR_SETTINGS_NAMESPACE,
-  REFLECTOR_SETTINGS_SCHEMA,
+  type ReflectorSettings,
 } from '@deepseek-ai/dsh-host-session-reflector'
 import {
   assertFixtureInventory,
@@ -180,12 +180,10 @@ it('snapshots a usable read-only directory-and-read loop over a real main sessio
     // One singleton: the reserved preset marks exactly the dedicated session.
     expect(scaffold.ctx.agents.list().filter(agent => agent.session.header.agentPreset === 'session-reflector')).toHaveLength(1)
 
-    // The Host-owned identity is persisted before the session publishes.
-    const scope = scaffold.ctx.settings.register(REFLECTOR_SETTINGS_NAMESPACE, REFLECTOR_SETTINGS_SCHEMA, {
-      base: { sessionId: '' },
-      applies: 'restart',
-    })
-    expect(scope.get().sessionId).toBe(reflector.id)
+    // The Host-owned identity is persisted before the session publishes; the
+    // runtime already registered this namespace, so read it rather than re-registering.
+    const reflectorSettings = scaffold.ctx.settings.get(REFLECTOR_SETTINGS_NAMESPACE) as ReflectorSettings
+    expect(reflectorSettings.sessionId).toBe(reflector.id)
 
     expect(scaffold.ctx.tools.schemas(reflector).map(schema => schema.name))
       .toEqual(expect.arrayContaining([REFLECTOR_LIST_SESSIONS_TOOL, REFLECTOR_READ_EVENTS_TOOL]))
@@ -227,6 +225,13 @@ it('snapshots a usable read-only directory-and-read loop over a real main sessio
     if (adapter.reflectorSystem === undefined) throw new Error('model never received a reflector system prompt')
     if (adapter.reflectorToolSchemas === undefined) throw new Error('model never received reflector tool schemas')
 
+    // The reflector's own cwd nests the scaffold workspace as a prefix, and the
+    // runtime-context snapshot JSON-stringifies that path (escaped backslashes on
+    // Windows), so collapse every raw and escaped spelling before comparing.
+    const normalizeWorkspace = (text: string): string => text
+      .split(scaffold.workspaceCwd).join('{{workspace}}')
+      .split(JSON.stringify(scaffold.workspaceCwd).slice(1, -1)).join('{{workspace}}')
+
     const projection = {
       reflectorMode: reflectorModeSection(adapter.reflectorSystem),
       reflectorToolSchemas: adapter.reflectorToolSchemas,
@@ -234,11 +239,11 @@ it('snapshots a usable read-only directory-and-read loop over a real main sessio
         .filter(name => name.startsWith('reflector_')).sort(),
       targetReflectorTools: scaffold.ctx.tools.schemas(targetHandle.agent).map(schema => schema.name)
         .filter(name => name.startsWith('reflector_')).sort(),
-      settingsSessionId: scope.get().sessionId === reflector.id,
-      listResult: listResult
-        .replace(/createdAt=\d+/g, 'createdAt={{timestamp}}')
-        .replace(scaffold.workspaceCwd, '{{workspace}}'),
-      readResult: readResult.replace(/#\d+/g, '#{{seq}}'),
+      settingsSessionId: reflectorSettings.sessionId === reflector.id,
+      listResult: normalizeWorkspace(listResult)
+        .split(reflector.id).join('{{reflectorId}}')
+        .replace(/createdAt=\d+/g, 'createdAt={{timestamp}}'),
+      readResult: normalizeWorkspace(readResult.replace(/#\d+/g, '#{{seq}}')),
       reflectorAssistant: assistantTexts(reflector.session).includes(REFLECTOR_DONE),
     }
     await compareOrRefreshGolden(EXPECTED, JSON.stringify(projection, null, 2), scaffold.mode)

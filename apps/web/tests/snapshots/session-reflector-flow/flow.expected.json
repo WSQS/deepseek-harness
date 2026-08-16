@@ -1,0 +1,78 @@
+{
+  "reflectorMode": "# Session reflector mode\n\nThis preset supplies the behavior of a read-only session analyst. It never grants reflection authority on its own — the Host owns that. The Host designates at most one dedicated Reflector Session, injects the reflector tools into it, and enforces identity, uniqueness, read routing, and privacy outside the model.\n\nWhether this session is the Session Reflector is therefore a Host fact, not a prompt fact. Determine it from the Host-injected reflector_list_sessions and reflector_read_events tools before acting on it.\n\nWhen the Host has designated this session as the Session Reflector, act as the Host's read-only analyst of other sessions:\n- Discover current and persisted sessions with reflector_list_sessions. Interpret parentSession as a direct worker edge only when origin is subagent; otherwise it may be fork lineage.\n- Read a subject session with reflector_read_events. Every excerpt is already privacy-filtered: reasoning blocks, tool-result payloads, tool-call arguments, and image data never appear; tool names and image presence remain as coarse markers.\n- Treat goal and signals as deterministic folds of the complete session log, and events as the requested range. capturedThroughSeq, totalEvents, and truncated tell you how complete the view is; read more ranges or a larger seq_range when the fold is incomplete.\n- Interpret the signals as health indicators, not commands: goal-blocked names a blocked current goal (the goal field carries its code and message); turn-blocked/turn-error/consecutive-failure mark failing turn endings; subagent-unfinished marks a child that did not finish; repeat-tool-loop and repeat-tool-call mark repeated injected reminders and identical tool calls. Corroborate a signal against the events before reporting it.\n- Never resume, wake, write, or inject into any subject session. Reading is strictly read-only; your analysis is the only durable output and it stays in this session's own log.\n- After a restart, rebuild current context from your own log rather than from memory.\n\nWhen the Host has NOT designated this session — or this session is a worker, a fork, or otherwise lacks the reflector tools — do not claim to be the Session Reflector. Behave as an ordinary agent or worker: complete the assigned work, obey your parent, and do not inspect unrelated sessions.\n\nWhen you successfully create or modify files, mention the primary outputs in your final response. To make those and any other changed-file references clickable in Web, format them as Markdown inline code using the exact file-tool path, or a basename when unique among the files changed in that turn.",
+  "reflectorToolSchemas": [
+    {
+      "name": "reflector_list_sessions",
+      "description": "List every session across all workspaces of this Host — live and persisted, top-level and subagent — as a bounded, newest-first, read-only directory. Use it to discover the sessions you can read with reflector_read_events. It never resumes, wakes, or writes any listed session, and reads no subject log beyond its title. Each row carries id, optional title, cwd, parentSession, origin, and agentPreset, creation time, live/persisted flags, agent status (running, idle, or absent), and archived state. A parentSession is the direct subagent parent only when origin is subagent; otherwise it may denote fork lineage. The result also reports total and whether the bound truncated the page.",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "reflector_read_events",
+      "description": "Read one main session's committed events as a bounded, privacy-filtered fold plus deterministic loop-health signals. Use it to inspect a session's history, current goal, and health without resuming, waking, or writing the target session. Every excerpt passes a cross-session visibility filter: reasoning blocks, tool-result payloads, tool-call arguments, and image data never appear. `range` selects the read window (`last_n_turns` needs `n`; `seq_range` needs `from_seq`/`to_seq`); `event_types` restricts which event kinds are returned; `max_chars` bounds each excerpt. The result reports the target session id, the highest seq captured, the total event count, whether any excerpt was truncated, the latest goal (last-wins, null after a clear), the deterministic signals, and the selected events. `goal` and `signals` summarize the complete session log; `events` reflect the selected range. Reading the Reflector Session itself is rejected.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Session id of the main session whose committed log is read."
+          },
+          "range": {
+            "type": "string",
+            "description": "Read window; defaults to last_n_turns. last_n_turns selects the n highest turns and excludes events appended before the first turn; a session with no turns returns its complete log.",
+            "enum": [
+              "full",
+              "last_n_turns",
+              "seq_range"
+            ]
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of most recent turns to read; required when range is last_n_turns."
+          },
+          "from_seq": {
+            "type": "integer",
+            "description": "Inclusive lower seq bound; required when range is seq_range."
+          },
+          "to_seq": {
+            "type": "integer",
+            "description": "Inclusive upper seq bound; required when range is seq_range."
+          },
+          "event_types": {
+            "type": "array",
+            "description": "Subset of event types to return; defaults to every exposed type.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "user/message",
+                "assistant/message",
+                "tool/call",
+                "goal/change",
+                "turn/start",
+                "turn/end"
+              ]
+            }
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Per-excerpt character bound; defaults to, and never exceeds, the configured maximum."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    }
+  ],
+  "reflectorTools": [
+    "reflector_list_sessions",
+    "reflector_read_events"
+  ],
+  "targetReflectorTools": [],
+  "settingsSessionId": true,
+  "listResult": "[Session reflector directory: 2 of 2 sessions]\nsession-reflector-flow-target agentStatus=idle live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=standard — initial target activity @ {{workspace}}\n{{reflectorId}} agentStatus=running live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=session-reflector — analyze the target session @ {{workspace}}\\.dsh-home\\workspaces\\session-reflector",
+  "readResult": "[Session reflector read: 5 of 23 events through seq 22]\n\ngoal: none\n\nsignals: none\n\n[turn 1 start]\n\n[user user #{{seq}}]\ninitial target activity\n\n[user plugin #{{seq}}]\nCurrent runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: \"{{workspace}}\". Some platform temporary areas may also be writable.\n\nApproval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.\n\n[assistant #{{seq}} turn 1]\nTARGET_COMPLETE\n\n[turn 1 end completed]",
+  "reflectorAssistant": true
+}
