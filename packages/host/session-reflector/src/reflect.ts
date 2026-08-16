@@ -13,11 +13,11 @@
 
 import { visibleCrossSessionText } from '@deepseek-ai/dsh-llm'
 import { foldGoal } from '@deepseek-ai/dsh-goal'
-import type { GoalSnapshot } from '@deepseek-ai/dsh-goal'
+import type { FoldedGoal, GoalSnapshot } from '@deepseek-ai/dsh-goal'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-// Empty type import carries the `subagent-settled` message-source merge the
+// The value import also carries the `subagent-settled` message-source merge the
 // user-message excerpt and the subagent-unfinished signal narrow on.
-import type {} from '@deepseek-ai/dsh-subagent'
+import { SUBAGENT_SETTLED_FINISHED_MARKER } from '@deepseek-ai/dsh-subagent'
 
 /** Event types the reflector exposes to the model; every other type is private. */
 export const REFLECTOR_EVENT_TYPES = [
@@ -87,12 +87,9 @@ function bound(text: string, budget: number): { text: string; truncated: boolean
   return { text: `${text.slice(0, Math.max(0, budget - 1))}…`, truncated: true }
 }
 
-/** The one settled-account phrasing the continuation runtime emits for a completed child. */
-const FINISHED_MARKER = 'finished and will do no further work'
-
 /** Whether one `subagent-settled` account is the completed-child wording. */
 function isFinishedSettlement(summary: string): boolean {
-  return summary.includes(FINISHED_MARKER)
+  return summary.includes(SUBAGENT_SETTLED_FINISHED_MARKER)
 }
 
 /** Reduce one event to its visible excerpt and route label, or undefined for a private type. */
@@ -124,15 +121,13 @@ function excerptOf(
         truncated: bounded.truncated,
       }
     }
-    case 'tool/call': {
-      const bounded = bound(`[tool-call ${event.data.name}]`, budget)
+    case 'tool/call':
       return {
         type: 'tool/call',
         label: `[tool-call ${event.data.name} #${String(event.seq)}]`,
-        excerpt: bounded.text,
-        truncated: bounded.truncated,
+        excerpt: '',
+        truncated: false,
       }
-    }
     case 'goal/change': {
       const excerpt = event.data.operation === 'clear'
         ? '(goal cleared)'
@@ -195,15 +190,17 @@ function isFailureEnd(event: SessionEvent<'turn/end'>): boolean {
  * Fold deterministic loop-health signals from the complete session log.
  * @param events - the complete raw log in sequence order.
  * @param thresholds - validated Config thresholds.
+ * @param folded - the goal fold over `events`, for callers that already folded it once.
  * @returns present signals in fixed {@link ReflectorSignal} order.
  */
 export function foldSignals(
   events: readonly SessionEvent[],
   thresholds: ReflectorSignalThresholds,
+  folded: FoldedGoal = foldGoal(events),
 ): ReflectorSignal[] {
   const signals: ReflectorSignal[] = []
 
-  const goal = foldGoal(events).goal
+  const goal = folded.goal
   if (goal !== undefined && goal.phase === 'blocked') signals.push('goal-blocked')
 
   let turnBlocked = false
@@ -273,7 +270,14 @@ function turnOfEach(events: readonly SessionEvent[]): readonly (number | undefin
   return turns
 }
 
-/** Select the read window. `n`, `fromSeq`, and `toSeq` are already validated by the caller. */
+/**
+ * Select the read window. `n`, `fromSeq`, and `toSeq` are already validated by
+ * the caller. `last_n_turns` selects the events of the `n` highest turn
+ * numbers, attributing each event to the turn opened by the most recent
+ * preceding `turn/start`; events appended before the first `turn/start` belong
+ * to no turn and are excluded. A session with no `turn/start` has no turn to
+ * delimit, so `last_n_turns` returns the complete log rather than nothing.
+ */
 function selectRange(
   events: readonly SessionEvent[],
   range: ReflectorRange,
@@ -328,7 +332,7 @@ export function buildReadEvents(
   thresholds: ReflectorSignalThresholds,
 ): ReadEventsResult {
   const ranged = selectRange(events, selection.range, selection.n, selection.fromSeq, selection.toSeq)
-  const goal = foldGoal(events).goal ?? null
+  const folded = foldGoal(events)
   const rows: ReflectorEventEntry[] = []
   let truncated = false
   for (const event of ranged.events) {
@@ -343,8 +347,8 @@ export function buildReadEvents(
     capturedThroughSeq: ranged.capturedThroughSeq,
     totalEvents: events.length,
     truncated,
-    goal,
-    signals: foldSignals(events, thresholds),
+    goal: folded.goal ?? null,
+    signals: foldSignals(events, thresholds, folded),
     events: rows,
   }
 }

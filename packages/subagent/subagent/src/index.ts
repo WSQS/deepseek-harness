@@ -132,6 +132,7 @@ export type {
   SupervisorFollowupCapability,
   SupervisorFollowupOptions,
 } from './continuation.ts'
+export { SUBAGENT_SETTLED_FINISHED_MARKER } from './continuation.ts'
 export type { ContinuableSetupContribution } from './activation-setup-registry.ts'
 export type { SubagentDescendantListEntry, SubagentListEntry } from './list-children.ts'
 export type { SubagentRunEndInfo, SubagentRunInfo } from './types.ts'

@@ -209,7 +209,7 @@ describe('buildReadEvents', () => {
     expect(result.events.map(event => event.type)).toEqual(['turn/start', 'user/message', 'assistant/message', 'turn/end'])
   })
 
-  it('restricts to the last n turns and excludes events before the first turn', () => {
+  it('restricts last_n_turns to the n highest turns and excludes events appended before the first turn', () => {
     user('preamble', { kind: 'user' })
     session.append('turn/start', { turn: 1 })
     user('first', { kind: 'user' })
@@ -224,7 +224,7 @@ describe('buildReadEvents', () => {
     expect(result.events.map(event => event.seq)).toEqual([4, 5, 6])
   })
 
-  it('returns the full log for last_n_turns when the session has no turns', () => {
+  it('returns the complete log for last_n_turns when the session has no turn to delimit the window', () => {
     user('preamble', { kind: 'user' })
     const result = buildReadEvents(session.id, session.events, {
       range: 'last_n_turns', n: 3, fromSeq: 0, toSeq: 0, maxChars: 100,
@@ -283,7 +283,9 @@ describe('buildReadEvents', () => {
     expect(text).not.toContain('private reasoning')
     expect(text).not.toContain('private payload')
     expect(text).not.toContain('/secret/path')
-    expect(text).toContain('[tool-call read]')
+    const toolRow = result.events.find(event => event.type === 'tool/call')
+    expect(toolRow?.label).toContain('[tool-call read')
+    expect(toolRow?.excerpt).toBe('')
   })
 
   it('folds the latest goal last-wins and nulls after a clear', () => {

@@ -39,7 +39,7 @@ Reflector 使用部署的默认模型路由。如果没有默认路由，请在�
 
 #### 模型看到的内容
 
-已生成的 [`reflector_read_events` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-session-reflector)：必填 `session_id`，可选 `range`（`full`/`last_n_turns`/`seq_range`，默认 `last_n_turns`）、`n`、`from_seq`/`to_seq`、`event_types` 与 `max_chars`。结果报告 `mainSessionId`、`capturedThroughSeq`、`totalEvents`、`truncated`、最新 `goal`（last-wins，清除后为 `null`）、确定性 `signals` 与所选 `events`。`goal` 与 `signals` 汇总完整会话日志；`events` 反映所选范围。每条摘录都经过隐私过滤：reasoning、工具结果 payload、工具调用参数与图片数据留在源会话中。
+已生成的 [`reflector_read_events` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-session-reflector)：必填 `session_id`，可选 `range`（`full`/`last_n_turns`/`seq_range`，默认 `last_n_turns`）、`n`、`from_seq`/`to_seq`、`event_types` 与 `max_chars`。`last_n_turns` 选择最高的 `n` 个轮次，并排除首个轮次之前追加的事件；没有轮次的会话返回其完整日志。结果报告 `mainSessionId`、`capturedThroughSeq`、`totalEvents`、`truncated`、最新 `goal`（last-wins，清除后为 `null`）、确定性 `signals` 与所选 `events`。`goal` 与 `signals` 汇总完整会话日志；`events` 反映所选范围。每条摘录都经过隐私过滤：reasoning、工具结果 payload、工具调用参数与图片数据留在源会话中。
 
 #### Token 影响
 

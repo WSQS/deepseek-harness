@@ -67,7 +67,7 @@ export type { ReflectorDirectoryRenderResult } from './list-sessions-tool.ts'
 /** Cordis plugin name. */
 export const name = 'session-reflector'
 /** Services the enabled runtime needs; absent, the plugin never activates. */
-export const inject = ['agents', 'settings', 'sessionPersistence', 'agentPresets']
+export const inject = ['agents', 'sessions', 'settings', 'sessionPersistence', 'agentPresets']
 
 /** Shipped preset the dedicated Reflector Session is composed from. */
 export const REFLECTOR_PRESET_ID = 'session-reflector'

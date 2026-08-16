@@ -1955,7 +1955,7 @@ web_search 和 web_fetch 将提供方选择置于 ctx.web 之后，使模型可�
     },
     "range": {
       "type": "string",
-      "description": "Read window; defaults to last_n_turns.",
+      "description": "Read window; defaults to last_n_turns. last_n_turns selects the n highest turns and excludes events appended before the first turn; a session with no turns returns its complete log.",
       "enum": [
         "full",
         "last_n_turns",

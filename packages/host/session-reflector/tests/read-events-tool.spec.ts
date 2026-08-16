@@ -141,5 +141,56 @@ describe('reflector_read_events', () => {
     expect((await execute({ session_id: 'target' }, reflector)).isError).toBe(true)
     expect((await execute({ session_id: 'target', range: 'seq_range', from_seq: 5, to_seq: 2 }, reflector)).isError).toBe(true)
     expect((await execute({ session_id: 'target', range: 'full', max_chars: 500 }, reflector)).isError).toBe(true)
+    expect((await execute({ session_id: 'target', range: 'full', max_chars: 0 }, reflector)).isError).toBe(true)
+  })
+
+  it('serves concurrent reads independently', async () => {
+    const context = await mount()
+    const target = context.sessions.create(SessionId('target'))
+    target.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'concurrent' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    let reads = 0
+    context.provide('sessionQuery', {
+      readSession: async () => {
+        reads += 1
+        return { session: target.header, events: target.events }
+      },
+    })
+    registerReadEventsTool(context, context, REFLECTOR_ID, activeReflector, 100, thresholds)
+    const reflector = registerReflector(context)
+
+    const [left, right] = await Promise.all([
+      execute({ session_id: 'target', range: 'full' }, reflector),
+      execute({ session_id: 'target', range: 'full' }, reflector),
+    ])
+    expect(left.isError).toBe(false)
+    expect(right.isError).toBe(false)
+    expect(reads).toBe(2)
+  })
+
+  it('completes a read that was admitted before the runtime closes', async () => {
+    const context = await mount()
+    const target = context.sessions.create(SessionId('target'))
+    target.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'in flight' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    let active = true
+    let release = (): void => {}
+    const readGate = new Promise<void>((resolve) => { release = resolve })
+    let markEntered = (): void => {}
+    const entered = new Promise<void>((resolve) => { markEntered = resolve })
+    context.provide('sessionQuery', {
+      readSession: async () => {
+        markEntered()
+        await readGate
+        return { session: target.header, events: target.events }
+      },
+    })
+    registerReadEventsTool(context, context, REFLECTOR_ID, () => active, 100, thresholds)
+    const reflector = registerReflector(context)
+
+    const pending = execute({ session_id: 'target', range: 'full' }, reflector)
+    await entered
+    active = false
+    release()
+    const result = await pending
+    expect(result.isError).toBe(false)
   })
 })

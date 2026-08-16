@@ -33,11 +33,10 @@ describe('reflector configuration', () => {
     expect(() => Config({ repeatToolCallCount: 1 })).toThrow()
   })
 
-  it('names the shipped preset and requires the preset roster plus persistence', () => {
+  it('names the shipped preset and declares the exact Host runtime service set', () => {
     expect(REFLECTOR_PRESET_ID).toBe('session-reflector')
     expect(REFLECTOR_SETTINGS_NAMESPACE).toBe('session-reflector')
-    expect(inject).toContain('agentPresets')
-    expect(inject).toContain('sessionPersistence')
+    expect(inject).toEqual(['agents', 'sessions', 'settings', 'sessionPersistence', 'agentPresets'])
   })
 })
 

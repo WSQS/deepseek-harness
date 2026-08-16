@@ -39,7 +39,7 @@ The Reflector uses the deployment's default model route. If no default route is 
 
 #### What the model sees
 
-The generated [`reflector_read_events` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-session-reflector): a required `session_id` plus optional `range` (`full`/`last_n_turns`/`seq_range`, default `last_n_turns`), `n`, `from_seq`/`to_seq`, `event_types`, and `max_chars`. The result reports `mainSessionId`, `capturedThroughSeq`, `totalEvents`, `truncated`, the latest `goal` (last-wins, `null` after a clear), deterministic `signals`, and the selected `events`. `goal` and `signals` summarize the complete session log; `events` reflect the selected range. Every excerpt is privacy-filtered: reasoning, tool-result payloads, tool-call arguments, and image data stay in the source session.
+The generated [`reflector_read_events` schema](../../../docs/tool-catalog.md#deepseek-aidsh-host-session-reflector): a required `session_id` plus optional `range` (`full`/`last_n_turns`/`seq_range`, default `last_n_turns`), `n`, `from_seq`/`to_seq`, `event_types`, and `max_chars`. `last_n_turns` selects the `n` highest turns and excludes events appended before the first turn; a session with no turns returns its complete log. The result reports `mainSessionId`, `capturedThroughSeq`, `totalEvents`, `truncated`, the latest `goal` (last-wins, `null` after a clear), deterministic `signals`, and the selected `events`. `goal` and `signals` summarize the complete session log; `events` reflect the selected range. Every excerpt is privacy-filtered: reasoning, tool-result payloads, tool-call arguments, and image data stay in the source session.
 
 #### Token effect
 
