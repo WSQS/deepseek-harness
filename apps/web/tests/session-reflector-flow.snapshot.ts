@@ -225,10 +225,16 @@ it('snapshots a usable read-only directory-and-read loop over a real main sessio
     if (adapter.reflectorSystem === undefined) throw new Error('model never received a reflector system prompt')
     if (adapter.reflectorToolSchemas === undefined) throw new Error('model never received reflector tool schemas')
 
-    // The reflector's own cwd nests the scaffold workspace as a prefix, and the
-    // runtime-context snapshot JSON-stringifies that path (escaped backslashes on
-    // Windows), so collapse every raw and escaped spelling before comparing.
-    const normalizeWorkspace = (text: string): string => text
+    // The reflector's reserved cwd and the target workspace both nest the
+    // scaffold workspace as a prefix, and the runtime-context snapshot
+    // JSON-stringifies that path (escaped separators on Windows). Collapse the
+    // longer reflector cwd first so its workspace prefix is absorbed, then
+    // every raw and escaped spelling of the remaining workspace path.
+    const reflectorCwd = reflector.session.header.cwd
+    if (reflectorCwd === undefined) throw new Error('reflector session omitted its reserved cwd')
+    const normalizePaths = (text: string): string => text
+      .split(reflectorCwd).join('{{reflectorCwd}}')
+      .split(JSON.stringify(reflectorCwd).slice(1, -1)).join('{{reflectorCwd}}')
       .split(scaffold.workspaceCwd).join('{{workspace}}')
       .split(JSON.stringify(scaffold.workspaceCwd).slice(1, -1)).join('{{workspace}}')
 
@@ -240,10 +246,10 @@ it('snapshots a usable read-only directory-and-read loop over a real main sessio
       targetReflectorTools: scaffold.ctx.tools.schemas(targetHandle.agent).map(schema => schema.name)
         .filter(name => name.startsWith('reflector_')).sort(),
       settingsSessionId: reflectorSettings.sessionId === reflector.id,
-      listResult: normalizeWorkspace(listResult)
+      listResult: normalizePaths(listResult)
         .split(reflector.id).join('{{reflectorId}}')
         .replace(/createdAt=\d+/g, 'createdAt={{timestamp}}'),
-      readResult: normalizeWorkspace(readResult.replace(/#\d+/g, '#{{seq}}')),
+      readResult: normalizePaths(readResult.replace(/#\d+/g, '#{{seq}}')),
       reflectorAssistant: assistantTexts(reflector.session).includes(REFLECTOR_DONE),
     }
     await compareOrRefreshGolden(EXPECTED, JSON.stringify(projection, null, 2), scaffold.mode)

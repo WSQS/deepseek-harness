@@ -72,7 +72,7 @@
   ],
   "targetReflectorTools": [],
   "settingsSessionId": true,
-  "listResult": "[Session reflector directory: 2 of 2 sessions]\nsession-reflector-flow-target agentStatus=idle live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=standard — initial target activity @ {{workspace}}\n{{reflectorId}} agentStatus=running live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=session-reflector — analyze the target session @ {{workspace}}\\.dsh-home\\workspaces\\session-reflector",
+  "listResult": "[Session reflector directory: 2 of 2 sessions]\nsession-reflector-flow-target agentStatus=idle live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=standard — initial target activity @ {{workspace}}\n{{reflectorId}} agentStatus=running live=true persisted=true archived=false createdAt={{timestamp}} agentPreset=session-reflector — analyze the target session @ {{reflectorCwd}}",
   "readResult": "[Session reflector read: 5 of 23 events through seq 22]\n\ngoal: none\n\nsignals: none\n\n[turn 1 start]\n\n[user user #{{seq}}]\ninitial target activity\n\n[user plugin #{{seq}}]\nCurrent runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\nCurrent DSH file policy: workspace-write. Any available operation enforced by the DSH file sandbox may modify files under the session workspace: \"{{workspace}}\". Some platform temporary areas may also be writable.\n\nApproval policy: ask. Operations that require approval may ask through the configured answerers; without an available answerer, the request fails closed.\n\n[assistant #{{seq}} turn 1]\nTARGET_COMPLETE\n\n[turn 1 end completed]",
   "reflectorAssistant": true
 }
