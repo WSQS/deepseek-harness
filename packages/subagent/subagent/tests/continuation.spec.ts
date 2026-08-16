@@ -434,6 +434,62 @@ describe('SubagentRuntime.startContinuable', () => {
     const resumed = await ctx.sessionPersistence.load(started.childId)
     expect(hasUserText(resumed.events, 'resume it')).toBe(true)
   })
+
+  it('records the parent effective route and cold-resumes from it (AC-5)', async () => {
+    const { ctx } = await setup([textResponse('child done'), textResponse('resumed')])
+    // Simulate the drift: the seeded options name a stale deployment default
+    // while the logged header names what the parent actually ran.
+    const drifted = ctx.agentLoop.create(
+      SessionId('drifted-parent'),
+      { provider: 'openai', model: 'gpt-4o' },
+    )
+    drifted.session.append('request/header', {
+      header: { config: { provider: 'deepseek-official', model: 'deepseek-chat' } },
+      reason: 'initial',
+    })
+    ctx.llm.registerAdapter(['deepseek-official'], new MockAdapter([
+      textResponse('child done'),
+      textResponse('resumed'),
+    ]))
+    // The parent's own stale route would fail a model call; it never needs one.
+    parkParent(ctx, drifted)
+
+    const started = await ctx.subagents.startContinuable(startSpec(drifted))
+    const child = await vi.waitFor(() => {
+      const found = ctx.agents.get(started.childId)
+      expect(found).toBeDefined()
+      return found!
+    })
+    // The descriptor records the effective route, not the stale snapshot.
+    expect(child.session.events.find(event => event.type === 'subagent/descriptor')?.data)
+      .toMatchObject({ agentProvider: 'deepseek-official', agentModel: 'deepseek-chat' })
+
+    await waitNoActivation(ctx, started.childId)
+
+    // Cold resume reconstructs the route from the descriptor alone.
+    await followup(ctx, drifted, started.childId, message('resume'))
+    const resumed = await vi.waitFor(() => {
+      const found = ctx.agents.get(started.childId)
+      expect(found).toBeDefined()
+      return found!
+    })
+    expect(resumed.options.provider).toBe('deepseek-official')
+    expect(resumed.options.model).toBe('deepseek-chat')
+    await drainManager(ctx)
+  })
+
+  it('rejects an unserved child route before creating a child', async () => {
+    const { ctx } = await setup([])
+    const unserved = ctx.agentLoop.create(
+      SessionId('unserved-parent'),
+      { provider: 'openai', model: 'gpt-4o' },
+    )
+    await expect(ctx.subagents.startContinuable(startSpec(unserved)))
+      .rejects.toMatchObject({ code: 'CHILD_ROUTE_UNSERVED' })
+    // No child Agent and no child session were created.
+    expect(ctx.agents.list().map(agent => agent.id).sort())
+      .toEqual([SessionId('parent'), SessionId('unserved-parent')].sort())
+  })
 })
 
 describe('SubagentRuntime.followup residency routing', () => {

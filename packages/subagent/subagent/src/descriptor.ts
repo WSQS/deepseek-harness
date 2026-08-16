@@ -12,6 +12,9 @@
  * omits `subagentDepth` — cold resume trusts the persisted header's
  * `delegationDepth` as the monotone floor — and `outputSchema`, which belongs
  * to one activation's result contract rather than durable child composition.
+ * The recorded `agentProvider`/`agentModel` are the child's effective route
+ * at creation — the parent's logged `request/header` first, then the seeded
+ * options — not a later live selection.
  * Per-activation knobs such as `maxTokens` are omitted for the same reason as
  * `outputSchema`: they budget one activation. Cold resume requires the exact
  * live parent for authorization but reconstructs child options only from the

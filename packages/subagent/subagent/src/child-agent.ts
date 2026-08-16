@@ -13,6 +13,10 @@ import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-a
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
+// Type-only: make `ctx.get('llm')` resolve to the LLM service when composed, so
+// the delegation-boundary route check can read the served-provider list (the
+// documented `ctx.get` pattern), never as a hard dep.
+import type {} from '@deepseek-ai/dsh-llm'
 // Type-only: make `ctx.get('sandboxPolicy')` / `ctx.get('approval')` resolve
 // to the policy services when composed — delegation consumes both
 // opportunistically (the documented `ctx.get` pattern), never as a hard dep —
@@ -26,6 +30,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 // them through the tool registry's global layer.
 import type {} from '@deepseek-ai/dsh-agent-presets'
 import { delegationDepthOf } from './depth.ts'
+import { SubagentError } from './error.ts'
 
 /** Thrown when starting a child would exceed the requested depth cap. */
 export class SubagentDepthError extends Error {
@@ -57,29 +62,74 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
- * Resolve the child's `AgentOptions`: the parent's provider/model/maxTokens
- * route unless the request overrides it, stamped with the child's own
- * delegation depth.
+ * The route the parent agent actually ran: the logged `request/header` config
+ * when one exists, falling back to the seeded `options` snapshot. A child
+ * inherits what its parent actually ran, not a stale static snapshot.
+ * @param parent - the delegating parent agent.
+ * @returns the effective provider and model; either may be undefined.
+ */
+export function effectiveParentRoute(parent: Agent): { provider: string | undefined; model: string | undefined } {
+  const config = parent.session.requestHeader()?.config
+  return {
+    provider: config?.provider ?? parent.options.provider,
+    model: config?.model ?? parent.options.model,
+  }
+}
+
+/**
+ * Fail loud at the delegation boundary when the resolved child route names a
+ * provider nothing serves: the child would otherwise publish and fail inside
+ * the adapter on its first request with a message about registration. No `llm`
+ * registry means the deployment cannot judge and says nothing — the dispatch
+ * it would have refused fails on its own terms.
+ * @param parent - the delegating parent agent (source of the `llm` registry).
+ * @param options - the resolved child options.
+ * @throws {SubagentError} `CHILD_ROUTE_UNSERVED` when the resolved provider is unserved.
+ */
+export function assertChildRouteServed(parent: Agent, options: AgentOptions): void {
+  const provider = options.provider
+  if (provider === undefined) return
+  const llm = parent.ctx.get('llm')
+  if (llm === undefined) return
+  if (llm.listProviders().some(entry => entry.id === provider)) return
+  throw new SubagentError(
+    `subagent child is routed to provider "${provider}"` +
+    (options.model === undefined ? '' : ` (model "${options.model}")`) +
+    ', but this deployment has no adapter for it; registered providers: ' +
+    (llm.listProviders().map(e => e.id).join(', ') || '(none)') +
+    `. Select a served model for this session or register an adapter for "${provider}".`,
+    'CHILD_ROUTE_UNSERVED',
+  )
+}
+
+/**
+ * Resolve the child's `AgentOptions`: the parent's effective route (the logged
+ * `request/header` first, then the seeded options) unless the request overrides
+ * it, stamped with the child's own delegation depth. `maxTokens` always comes
+ * from `parent.options.maxTokens`, never from a logged header's materialized
+ * value. The resolved route is asserted against the deployment's served
+ * providers before any child is published.
  * @param parent - the delegating parent whose route the child inherits.
  * @param requested - per-child overrides, if any.
  * @param childDepth - the resolved delegation depth to stamp.
  * @returns the resolved options for `ctx.agents.create()`.
+ * @throws {SubagentError} `CHILD_ROUTE_UNSERVED` when the resolved provider is unserved.
  */
 export function resolveChildAgentOptions(
   parent: Agent,
   requested: AgentOptions | undefined,
   childDepth: number,
 ): AgentOptions {
-  const parentProvider = parent.options.provider
-  const parentModel = parent.options.model
-  const parentMaxTokens = parent.options.maxTokens
-  return {
-    ...parentProvider !== undefined ? { provider: parentProvider } : {},
-    ...parentModel !== undefined ? { model: parentModel } : {},
-    ...parentMaxTokens !== undefined ? { maxTokens: parentMaxTokens } : {},
+  const effective = effectiveParentRoute(parent)
+  const options: AgentOptions = {
+    ...effective.provider !== undefined ? { provider: effective.provider } : {},
+    ...effective.model !== undefined ? { model: effective.model } : {},
+    ...parent.options.maxTokens !== undefined ? { maxTokens: parent.options.maxTokens } : {},
     ...requested,
     subagentDepth: childDepth,
   }
+  assertChildRouteServed(parent, options)
+  return options
 }
 
 /**

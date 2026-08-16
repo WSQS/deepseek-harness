@@ -1275,3 +1275,58 @@ describe('depth budget configuration', () => {
     expect(requests[0]?.toolFilter).toBeUndefined()
   })
 })
+
+describe('dsh-tool-subagent unserved child route (AC-8)', () => {
+  /** Boot the real one-shot spawn stack with a served parent route and an unserved child override. */
+  async function unservedSetup() {
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
+    await ctx.plugin(LocalJobRegistry)
+    await ctx.plugin(ToolTasks, {})
+    tool.apply(ctx, {
+      provider: 'spawn',
+      toolName: 'subagent',
+      agentOptions: { provider: 'unserved', model: 'm' },
+    })
+    ctx.llm.registerAdapter(['mock'], new MockAdapter([]))
+    const parent = ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
+    return { ctx, parent }
+  }
+
+  it('returns an isError foreground result naming the unserved provider', async () => {
+    const { ctx, parent } = await unservedSetup()
+    const result = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: CallId('unserved-foreground'),
+      name: 'subagent',
+      arguments: { description: 'd', prompt: 'p' },
+      agent: parent,
+    })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('unserved')
+  })
+
+  it('settles a background delegation as failed with the provider in the detail', async () => {
+    const { ctx, parent } = await unservedSetup()
+    const started = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: CallId('unserved-background'),
+      name: 'subagent',
+      arguments: { description: 'd', prompt: 'p', run_in_background: true },
+      agent: parent,
+    })
+    expect(started.isError).toBe(false)
+    expect(text(started)).toBe('started background subagent task subagent-1')
+    const output = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: CallId('unserved-background-output'),
+      name: 'job_output',
+      arguments: { job_id: 'subagent-1', wait: true },
+      agent: parent,
+    })
+    expect(text(output)).toContain('unserved')
+  })
+})

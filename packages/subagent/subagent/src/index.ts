@@ -103,8 +103,10 @@ export { assertSubagentMaxDepth, delegationDepthOf } from './depth.ts'
 export {
   appendDelegatedPolicyOverrides,
   applyChildComposition,
+  assertChildRouteServed,
   captureDelegatedPolicyOverrides,
   childSessionMeta,
+  effectiveParentRoute,
   resolveChildAgentOptions,
   resolveChildDepth,
   SubagentDepthError,
