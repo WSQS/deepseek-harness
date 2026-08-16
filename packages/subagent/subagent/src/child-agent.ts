@@ -91,12 +91,13 @@ export function assertChildRouteServed(parent: Agent, options: AgentOptions): vo
   if (provider === undefined) return
   const llm = parent.ctx.get('llm')
   if (llm === undefined) return
-  if (llm.listProviders().some(entry => entry.id === provider)) return
+  const providers = llm.listProviders()
+  if (providers.some(entry => entry.id === provider)) return
   throw new SubagentError(
     `subagent child is routed to provider "${provider}"` +
     (options.model === undefined ? '' : ` (model "${options.model}")`) +
     ', but this deployment has no adapter for it; registered providers: ' +
-    (llm.listProviders().map(e => e.id).join(', ') || '(none)') +
+    (providers.map(e => e.id).join(', ') || '(none)') +
     `. Select a served model for this session or register an adapter for "${provider}".`,
     'CHILD_ROUTE_UNSERVED',
   )

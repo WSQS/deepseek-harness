@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-08-16-child-route-inherits-parent-effective-route.md
-2026-08-16-child-route-inherits-parent-effective-route.md: 6654b60f7fed7c95e6cbfc0fd5611b42993e2c7f
-2026-08-16-child-route-inherits-parent-effective-route.zh.md: 790bccc31edcf9c5c8bae5491417251a3cc77e0b
+2026-08-16-child-route-inherits-parent-effective-route.md: badcd664e1401220912a425431cc31bbff63198c
+2026-08-16-child-route-inherits-parent-effective-route.zh.md: e569eecec2a91f53214d0afe203664fb5c445f42

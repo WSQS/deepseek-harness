@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-子级继承父级的有效路由：先取最新记录的 `request/header` 配置，再回退到 seed 的 `options` 快照。`effectiveParentRoute(parent)` 读取 `parent.session.requestHeader()?.config`，并回退到 `parent.options.provider/model`；`resolveChildAgentOptions` 使用它，而 `maxTokens` 仍然只来自 `parent.options.maxTokens`（绝不取已记录 header 的物化值）。显式的逐子级 `agentOptions` 覆盖仍然优先。可继续描述符在创建时记录同一有效路由，因此冷恢复重建的是子级实际运行所依据的路由。
+子级继承父级的有效路由：先取最新记录的 `request/header` 配置，再回退到 seed 的 `options` 快照。`effectiveParentRoute(parent)` 读取 `parent.session.requestHeader()?.config`，并回退到 `parent.options.provider/model`；`resolveChildAgentOptions` 使用它，而 `maxTokens` 仍然只来自 `parent.options.maxTokens`（绝不取已记录 header 的物化值）。显式的逐子级 `agentOptions` 覆盖仍然优先。可继续描述符在创建时记录同一有效路由，因此冷恢复重建的是子级实际运行所依据的路由；字段语义不变，只有记录值的来源变了（[continuable background subagents](../feature/2026-07-21-continuable-background-subagents.md)）。
 
 解析出的路由会在任何子级发布之前被断言：`assertChildRouteServed` 折叠进 `resolveChildAgentOptions`（仅进程内路径），并抛出 code 为 `CHILD_ROUTE_UNSERVED` 的 `SubagentError`，点名 provider、存在时的 model 以及已注册 provider 列表。一次性 spawn/fork 与可继续启动都经过 `resolveChildAgentOptions`，因此该折叠覆盖了每一条进程内路径；`SubagentRuntime.start` 与进程外 provider（ACP）不受影响。
 

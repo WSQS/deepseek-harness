@@ -914,6 +914,11 @@ export class SubagentContinuationManager {
         'NOT_RESUMABLE',
       )
     }
+    // Cold resume deliberately does not re-run `assertChildRouteServed`: the
+    // route was validated at the creation boundary, and resume reconstructs the
+    // descriptor's recorded effective route rather than re-inheriting the
+    // parent's current one. (Optional follow-up: assert the descriptor route is
+    // still served before materializing.)
     let activation: Activation
     try {
       activation = await this.materialize({
