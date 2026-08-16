@@ -40,6 +40,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-workflow` | `workflow` | `ctx.tools`, `ctx.workflowEngine`, `ctx.systemPrompt`, `a calling Agent (exec.agent parents the script children)` | `tool/call`, `tool/result` | - | - |
 | `@deepseek-ai/dsh-tool-web` | `web_fetch`, `web_search` | `ctx.tools`, `ctx.web`, `ctx.systemPrompt` | `tool/call`, `tool/result` | - | web_search and web_fetch keep provider selection behind ctx.web so model-visible schemas stay stable across backend swaps. |
 | `@deepseek-ai/dsh-host-system-supervisor` | `supervisor_list_sessions`, `supervisor_send_message` | `ctx.tools`, `ctx.sessionQuery (directory execution time)`, `ctx.workspaceRegistry (directory execution time)`, `ctx.agents (execution time)`, `ctx.subagents (command admission)` | `tool/call`, `tool/result`, `target agent/inbox/spliced on command acceptance`, `target user/message when the command is claimed` | - | Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution fails closed outside that session. The directory is read-only. The command tool admits only live ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, and preserves the target's sandbox, approval, filesystem, lifecycle, and settlement policy. |
+| `@deepseek-ai/dsh-host-session-reflector` | `reflector_list_sessions`, `reflector_read_events` | `ctx.tools`, `ctx.sessionQuery (execution time)`, `ctx.workspaceRegistry (list execution time)`, `ctx.agents (execution time)` | `tool/call`, `tool/result` | - | Registered only by the Host runtime into its single dedicated Reflector Session; neither tool is part of an agent preset, so a copied `session-reflector` preset never grants them, and execution fails closed outside that session. Both tools are strictly read-only: the directory never resumes, wakes, or writes a listed session, and the read fold is a privacy-filtered pure function of the subject log that never appends, flushes, follows up, or injects into another session. |
 
 <a id="deepseek-aidsh-tool-ask-user"></a>
 
@@ -1917,3 +1918,83 @@ Send a Host-authorized command to another live session as its next FIFO turn. Su
 Source: [`packages/host/system-supervisor/src/command-tool.ts`](../packages/host/system-supervisor/src/command-tool.ts)
 
 Registered only by the Host runtime into its single dedicated Supervisor Session; neither tool is part of an agent preset, so a copied `system-supervisor` preset never grants them, and execution fails closed outside that session. The directory is read-only. The command tool admits only live ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, and preserves the target's sandbox, approval, filesystem, lifecycle, and settlement policy.
+
+<a id="deepseek-aidsh-host-session-reflector"></a>
+
+## `@deepseek-ai/dsh-host-session-reflector`
+
+### `reflector_list_sessions`
+
+List every session across all workspaces of this Host — live and persisted, top-level and subagent — as a bounded, newest-first, read-only directory. Use it to discover the sessions you can read with reflector_read_events. It never resumes, wakes, or writes any listed session, and reads no subject log beyond its title. Each row carries id, optional title, cwd, parentSession, origin, and agentPreset, creation time, live/persisted flags, agent status (running, idle, or absent), and archived state. A parentSession is the direct subagent parent only when origin is subagent; otherwise it may denote fork lineage. The result also reports total and whether the bound truncated the page.
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+Source: [`packages/host/session-reflector/src/list-sessions-tool.ts`](../packages/host/session-reflector/src/list-sessions-tool.ts)
+
+### `reflector_read_events`
+
+Read one main session's committed events as a bounded, privacy-filtered fold plus deterministic loop-health signals. Use it to inspect a session's history, current goal, and health without resuming, waking, or writing the target session. Every excerpt passes a cross-session visibility filter: reasoning blocks, tool-result payloads, tool-call arguments, and image data never appear. `range` selects the read window (`last_n_turns` needs `n`; `seq_range` needs `from_seq`/`to_seq`); `event_types` restricts which event kinds are returned; `max_chars` bounds each excerpt. The result reports the target session id, the highest seq captured, the total event count, whether any excerpt was truncated, the latest goal (last-wins, null after a clear), the deterministic signals, and the selected events. `goal` and `signals` summarize the complete session log; `events` reflect the selected range. Reading the Reflector Session itself is rejected.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "description": "Session id of the main session whose committed log is read."
+    },
+    "range": {
+      "type": "string",
+      "description": "Read window; defaults to last_n_turns.",
+      "enum": [
+        "full",
+        "last_n_turns",
+        "seq_range"
+      ]
+    },
+    "n": {
+      "type": "integer",
+      "description": "Number of most recent turns to read; required when range is last_n_turns."
+    },
+    "from_seq": {
+      "type": "integer",
+      "description": "Inclusive lower seq bound; required when range is seq_range."
+    },
+    "to_seq": {
+      "type": "integer",
+      "description": "Inclusive upper seq bound; required when range is seq_range."
+    },
+    "event_types": {
+      "type": "array",
+      "description": "Subset of event types to return; defaults to every exposed type.",
+      "items": {
+        "type": "string",
+        "enum": [
+          "user/message",
+          "assistant/message",
+          "tool/call",
+          "goal/change",
+          "turn/start",
+          "turn/end"
+        ]
+      }
+    },
+    "max_chars": {
+      "type": "integer",
+      "description": "Per-excerpt character bound; defaults to, and never exceeds, the configured maximum."
+    }
+  },
+  "required": [
+    "session_id"
+  ]
+}
+```
+
+Source: [`packages/host/session-reflector/src/read-events-tool.ts`](../packages/host/session-reflector/src/read-events-tool.ts)
+
+Registered only by the Host runtime into its single dedicated Reflector Session; neither tool is part of an agent preset, so a copied `session-reflector` preset never grants them, and execution fails closed outside that session. Both tools are strictly read-only: the directory never resumes, wakes, or writes a listed session, and the read fold is a privacy-filtered pure function of the subject log that never appends, flushes, follows up, or injects into another session.

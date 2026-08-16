@@ -64,6 +64,7 @@ import VmWorkflowEngine from '@deepseek-ai/dsh-workflow-worker-thread'
 import * as ToolRalph from '@deepseek-ai/dsh-tool-ralph'
 import * as ToolWorkflow from '@deepseek-ai/dsh-tool-workflow'
 import * as SystemSupervisor from '@deepseek-ai/dsh-host-system-supervisor'
+import * as SessionReflector from '@deepseek-ai/dsh-host-session-reflector'
 import { githubSlug } from './verify-md-links.ts'
 
 /** Attachment seam marker that makes the attachments-conditional `read_image` schema harvestable. */
@@ -601,6 +602,51 @@ const TOOL_PACKAGES: ToolPackage[] = [
       + 'ordinary Agents with open waking admission and live continuable subagents, never resumes a cold target, '
       + 'and preserves the '
       + 'target\'s sandbox, approval, filesystem, lifecycle, and settlement policy.',
+  },
+  {
+    pkg: '@deepseek-ai/dsh-host-session-reflector',
+    dir: 'session-reflector',
+    source: {
+      reflector_read_events: 'packages/host/session-reflector/src/read-events-tool.ts',
+      reflector_list_sessions: 'packages/host/session-reflector/src/list-sessions-tool.ts',
+    },
+    requires: [
+      'ctx.tools',
+      'ctx.sessionQuery (execution time)',
+      'ctx.workspaceRegistry (list execution time)',
+      'ctx.agents (execution time)',
+    ],
+    writes: ['tool/call', 'tool/result'],
+    async mount(ctx) {
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(AgentRegistry)
+      const session = ctx.sessions.create(SessionId('tool-catalog-reflector'))
+      const agent = { id: session.id, session } as Agent
+      ctx.agents.register(agent)
+      await mountCatalogChildScope(ctx, (childCtx) => {
+        const isReflectorActive = (): boolean => true
+        SessionReflector.registerReadEventsTool(
+          ctx,
+          childCtx,
+          agent.id,
+          isReflectorActive,
+          SessionReflector.DEFAULT_MAX_READ_CHARS,
+          {
+            consecutiveFailureTurns: SessionReflector.DEFAULT_CONSECUTIVE_FAILURE_TURNS,
+            repeatReminderCount: SessionReflector.DEFAULT_REPEAT_REMINDER_COUNT,
+            repeatToolCallCount: SessionReflector.DEFAULT_REPEAT_TOOL_CALL_COUNT,
+          },
+        )
+        SessionReflector.registerListSessionsTool(ctx, childCtx, agent.id, isReflectorActive)
+      }, agent, ['tools'])
+    },
+    scope: ctx => catalogChildScopes.get(ctx) as Agent,
+    note:
+      'Registered only by the Host runtime into its single dedicated Reflector Session; neither tool is '
+      + 'part of an agent preset, so a copied `session-reflector` preset never grants them, and execution '
+      + 'fails closed outside that session. Both tools are strictly read-only: the directory never resumes, '
+      + 'wakes, or writes a listed session, and the read fold is a privacy-filtered pure function of the '
+      + 'subject log that never appends, flushes, follows up, or injects into another session.',
   },
 ]
 
