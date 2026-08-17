@@ -148,6 +148,17 @@ describe('dsh-subagent-spawn-in-process', () => {
       .rejects.toThrow('subagent depth 1 exceeds maxDepth 0')
   })
 
+  it('rejects an explicitly unserved child route before publishing (AC-8)', async () => {
+    const { ctx, parent } = await setup([])
+    await expect(start(ctx, 'spawn', {
+      prompt: [{ type: 'text', text: 'p' }],
+      parent,
+      agentOptions: { provider: 'unserved', model: 'm' },
+    })).rejects.toMatchObject({ code: 'CHILD_ROUTE_UNSERVED' })
+    // The refusal happens before child publication: no child Agent exists.
+    expect(ctx.agents.list().map(agent => agent.id)).toEqual([SessionId('parent')])
+  })
+
   it('maps a child that hit its token ceiling to stopReason "max-tokens"', async () => {
     const { ctx, parent } = await setup([maxTokensResponse('cut off')])
     const run = await start(ctx, 'spawn', { prompt: [{ type: 'text', text: 'p' }], parent })

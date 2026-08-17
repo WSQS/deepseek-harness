@@ -13,8 +13,14 @@
     compression: none
 
 # file/override/childFiles all default to their DSH_SNAPSHOT_* env vars.
+# The routed catalog serves the parent's effective route, so the delegation
+# boundary can prove the child's inherited route is served.
 - id: replay
   name: '@deepseek-ai/dsh-llm-replay'
+  config:
+    providers:
+      - id: deepseek-official
+        name: DeepSeek
 
 # The confining filesystem stack: the wide deployment default lives on the
 # shared policy home; the seeded parent's read-only override must beat it

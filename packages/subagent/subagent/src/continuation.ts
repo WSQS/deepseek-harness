@@ -526,16 +526,20 @@ export class SubagentContinuationManager {
     assertSubagentMaxDepth(request.maxDepth)
     const childId = SessionId(randomUUID())
     const childDepth = resolveChildDepth(parent, request.maxDepth)
+    // Resolve once before any await: the effective route is captured at this
+    // synchronous boundary (a later parent switch belongs to the parent's
+    // future), and the same resolved options feed both the durable descriptor
+    // and the child's own `AgentOptions`. Resolution also asserts the route is
+    // served, rejecting before a child exists.
+    const resolved = resolveChildAgentOptions(parent, request.agentOptions, childDepth)
     // Snapshot before any await: invalid descriptor JSON rejects the call
     // before a child exists, and the detached value is what reaches the log.
-    const agentProvider = request.agentOptions?.provider ?? parent.options.provider
-    const agentModel = request.agentOptions?.model ?? parent.options.model
     const descriptor = snapshotSubagentDescriptor({
       mode: 'continuable',
       provider: spec.provider,
       label: spec.label,
-      ...agentProvider !== undefined ? { agentProvider } : {},
-      ...agentModel !== undefined ? { agentModel } : {},
+      ...resolved.provider !== undefined ? { agentProvider: resolved.provider } : {},
+      ...resolved.model !== undefined ? { agentModel: resolved.model } : {},
       ...request.persona !== undefined ? { persona: request.persona } : {},
       ...request.toolFilter !== undefined ? { toolFilter: request.toolFilter } : {},
     })
@@ -559,7 +563,7 @@ export class SubagentContinuationManager {
         provider: spec.provider,
         parent,
         create: { seed, meta: childSessionMeta(parent, childDepth, lineageSeedLength), delegatedPolicies },
-        agentOptions: resolveChildAgentOptions(parent, request.agentOptions, childDepth),
+        agentOptions: resolved,
         composition: { persona: request.persona, toolFilter: request.toolFilter },
         signal: spec.signal,
       })
@@ -1118,6 +1122,11 @@ export class SubagentContinuationManager {
         'NOT_RESUMABLE',
       )
     }
+    // Cold resume deliberately does not re-run `assertChildRouteServed`: the
+    // route was validated at the creation boundary, and resume reconstructs the
+    // descriptor's recorded effective route rather than re-inheriting the
+    // parent's current one. (Optional follow-up: assert the descriptor route is
+    // still served before materializing.)
     let activation: Activation
     try {
       activation = await this.materialize({
